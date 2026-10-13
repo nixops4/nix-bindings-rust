@@ -713,6 +713,34 @@ impl EvalState {
         Ok(attrs)
     }
 
+    /// Returns whether an [attribute set][`ValueType::AttrSet`] Nix value has an attribute, like [`builtins.hasAttr`](https://nix.dev/manual/nix/latest/language/builtins.html#builtins-hasAttr).
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// Does not evaluate the attribute value.
+    ///
+    /// Returns [`Err`] if evaluation of the attribute set failed or the value is not an attribute set.
+    #[doc(alias = "has_attr")]
+    #[doc(alias = "hasAttr")]
+    #[doc(alias = "contains_key")]
+    #[doc(alias = "nix_has_attr_byname")]
+    #[doc(alias = "has_attr_byname")]
+    pub fn require_attrs_has(&mut self, v: &Value, attr_name: &str) -> Result<bool> {
+        let t = self.value_type(v)?;
+        if t != ValueType::AttrSet {
+            bail!("expected an attrset, but got a {:?}", t);
+        }
+        let attr_name = CString::new(attr_name)
+            .with_context(|| "require_attrs_has: attrName contains null byte")?;
+        unsafe {
+            check_call!(raw::has_attr_byname(
+                &mut self.context,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                attr_name.as_ptr()
+            ))
+        }
+    }
+
     /// Selects an attribute value from an [attribute set][`ValueType::AttrSet`] Nix value, without evaluating the attribute value.
     ///
     /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
@@ -2357,6 +2385,58 @@ mod tests {
             assert_eq!(
                 format!("{e:#}"),
                 "require_attrs_select_opt: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_has() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            assert!(es.require_attrs_has(&v, "bar").unwrap());
+            assert!(!es.require_attrs_has(&v, "c").unwrap());
+            // Does not evaluate the attribute value
+            assert!(es.require_attrs_has(&v, "foo").unwrap());
+            assert!(es.require_attrs_has(&v, "a.b").unwrap());
+            assert!(es.require_attrs_has(&v, "").unwrap());
+            assert!(!es.require_attrs_has(&v, "a").unwrap());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_has_forces_attrs() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_thunk(&mut es, "{ a = 1; }");
+            assert!(es.value_type_unforced(&v).is_none());
+            assert!(es.require_attrs_has(&v, "a").unwrap());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_has_errors() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ ]", "<test>").unwrap();
+            let e = es.require_attrs_has(&v, "a").err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+
+            let v = make_abort_thunk(&mut es, "test has abort message");
+            let e = es.require_attrs_has(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test has abort message");
+
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_has(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_has: attrName contains null byte: nul byte found in provided data at position: 1"
             );
         })
         .unwrap()
