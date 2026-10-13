@@ -716,18 +716,19 @@ impl EvalState {
     /// Extracts an attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
     /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// Also forces the selected attribute value to WHNF.
     ///
     /// Returns the attribute value if found, or an [`Err`] if evaluation failed, the attribute doesn't exist, or the value is not an attribute set.
     #[doc(alias = "get_attr")]
     #[doc(alias = "attribute")]
     #[doc(alias = "field")]
-    pub fn require_attrs_select(&mut self, v: &Value, attr_name: &str) -> Result<Value> {
+    pub fn require_attrs_select_strict(&mut self, v: &Value, attr_name: &str) -> Result<Value> {
         let t = self.value_type(v)?;
         if t != ValueType::AttrSet {
             bail!("expected an attrset, but got a {:?}", t);
         }
         let attr_name = CString::new(attr_name)
-            .with_context(|| "require_attrs_select: attrName contains null byte")?;
+            .with_context(|| "require_attrs_select_strict: attrName contains null byte")?;
         unsafe {
             let v2 = check_call!(raw::get_attr_byname(
                 &mut self.context,
@@ -755,6 +756,7 @@ impl EvalState {
     /// Extracts an optional attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
     /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// Also forces the selected attribute value to WHNF, if present.
     ///
     /// Returns [`Err`] if evaluation failed or the value is not an attribute set.
     ///
@@ -766,7 +768,7 @@ impl EvalState {
     #[doc(alias = "get_attr_opt")]
     #[doc(alias = "try_get")]
     #[doc(alias = "maybe_get")]
-    pub fn require_attrs_select_opt(
+    pub fn require_attrs_select_opt_strict(
         &mut self,
         v: &Value,
         attr_name: &str,
@@ -776,7 +778,7 @@ impl EvalState {
             bail!("expected an attrset, but got a {:?}", t);
         }
         let attr_name = CString::new(attr_name)
-            .with_context(|| "require_attrs_select_opt: attrName contains null byte")?;
+            .with_context(|| "require_attrs_select_opt_strict: attrName contains null byte")?;
         let v2 = unsafe {
             check_call_opt_key!(raw::get_attr_byname(
                 &mut self.context,
@@ -810,7 +812,7 @@ impl EvalState {
     /// Extracts an element from a [list][`ValueType::List`] Nix value by index.
     ///
     /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
-    /// Forces the selected element to WHNF, similar to [`Self::require_attrs_select`].
+    /// Forces the selected element to WHNF, similar to [`Self::require_attrs_select_strict`].
     ///
     /// Returns `Ok(Some(value))` if the element is found.
     ///
@@ -1882,17 +1884,17 @@ mod tests {
     }
 
     #[test]
-    fn eval_state_require_attrs_select() {
+    fn eval_state_require_attrs_select_strict() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let a = es.require_attrs_select(&v, "a").unwrap();
-            let b = es.require_attrs_select(&v, "b").unwrap();
+            let a = es.require_attrs_select_strict(&v, "a").unwrap();
+            let b = es.require_attrs_select_strict(&v, "b").unwrap();
             assert_eq!(es.require_string(&a).unwrap(), "aye");
             assert_eq!(es.require_string(&b).unwrap(), "bee");
-            let missing = es.require_attrs_select(&v, "c");
+            let missing = es.require_attrs_select_strict(&v, "c");
             match missing {
                 Ok(_) => panic!("expected an error"),
                 Err(e) => {
@@ -1908,27 +1910,27 @@ mod tests {
     }
 
     #[test]
-    fn eval_state_require_attrs_select_forces_thunk() {
+    fn eval_state_require_attrs_select_strict_forces_thunk() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = make_thunk(&mut es, expr);
             assert!(es.value_type_unforced(&v).is_none());
-            let r = es.require_attrs_select(&v, "a");
+            let r = es.require_attrs_select_strict(&v, "a");
             assert!(r.is_ok());
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_error() {
+    fn eval_state_require_attrs_select_strict_error() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = throw "oh no the error"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let r = es.require_attrs_select(&v, "a");
+            let r = es.require_attrs_select_strict(&v, "a");
             match r {
                 Ok(_) => panic!("expected an error"),
                 Err(e) => {
@@ -1943,44 +1945,50 @@ mod tests {
     }
 
     #[test]
-    fn eval_state_require_attrs_select_opt() {
+    fn eval_state_require_attrs_select_opt_strict() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let a = es.require_attrs_select_opt(&v, "a").unwrap().unwrap();
-            let b = es.require_attrs_select_opt(&v, "b").unwrap().unwrap();
+            let a = es
+                .require_attrs_select_opt_strict(&v, "a")
+                .unwrap()
+                .unwrap();
+            let b = es
+                .require_attrs_select_opt_strict(&v, "b")
+                .unwrap()
+                .unwrap();
             assert_eq!(es.require_string(&a).unwrap(), "aye");
             assert_eq!(es.require_string(&b).unwrap(), "bee");
-            let c = es.require_attrs_select_opt(&v, "c").unwrap();
+            let c = es.require_attrs_select_opt_strict(&v, "c").unwrap();
             assert!(c.is_none());
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_opt_forces_thunk() {
+    fn eval_state_require_attrs_select_opt_strict_forces_thunk() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = make_thunk(&mut es, expr);
             assert!(es.value_type_unforced(&v).is_none());
-            let r = es.require_attrs_select_opt(&v, "a");
+            let r = es.require_attrs_select_opt_strict(&v, "a");
             assert!(r.is_ok());
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_opt_error() {
+    fn eval_state_require_attrs_select_opt_strict_error() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = throw "oh no the error"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let r = es.require_attrs_select_opt(&v, "a");
+            let r = es.require_attrs_select_opt_strict(&v, "a");
             match r {
                 Ok(_) => panic!("expected an error"),
                 Err(e) => {
@@ -2000,21 +2008,21 @@ mod tests {
     const FOO_ABORT_MESSAGE: &str = "test attribute foo's abort message";
 
     #[test]
-    fn eval_state_require_attrs_select_forces_value() {
+    fn eval_state_require_attrs_select_strict_forces_value() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
-            let e = es.require_attrs_select(&v, "foo").err().unwrap();
+            let e = es.require_attrs_select_strict(&v, "foo").err().unwrap();
             assert_aborted_with(&e, FOO_ABORT_MESSAGE);
-            let e = es.require_attrs_select_opt(&v, "foo").err().unwrap();
+            let e = es.require_attrs_select_opt_strict(&v, "foo").err().unwrap();
             assert_aborted_with(&e, FOO_ABORT_MESSAGE);
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_forces_value_to_whnf() {
+    fn eval_state_require_attrs_select_strict_forces_value_to_whnf() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
@@ -2024,61 +2032,70 @@ mod tests {
                     "<test>",
                 )
                 .unwrap();
-            let a = es.require_attrs_select(&v, "a").unwrap();
+            let a = es.require_attrs_select_strict(&v, "a").unwrap();
             assert_eq!(es.require_list_size(&a).unwrap(), 1);
-            let a = es.require_attrs_select_opt(&v, "a").unwrap().unwrap();
+            let a = es
+                .require_attrs_select_opt_strict(&v, "a")
+                .unwrap()
+                .unwrap();
             assert_eq!(es.require_list_size(&a).unwrap(), 1);
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_quoted_names() {
+    fn eval_state_require_attrs_select_strict_quoted_names() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
-            let a_b = es.require_attrs_select(&v, "a.b").unwrap();
+            let a_b = es.require_attrs_select_strict(&v, "a.b").unwrap();
             assert_eq!(es.require_int(&a_b).unwrap(), 2);
-            let empty = es.require_attrs_select(&v, "").unwrap();
+            let empty = es.require_attrs_select_strict(&v, "").unwrap();
             assert_eq!(es.require_int(&empty).unwrap(), 3);
-            let a_b = es.require_attrs_select_opt(&v, "a.b").unwrap().unwrap();
+            let a_b = es
+                .require_attrs_select_opt_strict(&v, "a.b")
+                .unwrap()
+                .unwrap();
             assert_eq!(es.require_int(&a_b).unwrap(), 2);
-            let empty = es.require_attrs_select_opt(&v, "").unwrap().unwrap();
+            let empty = es.require_attrs_select_opt_strict(&v, "").unwrap().unwrap();
             assert_eq!(es.require_int(&empty).unwrap(), 3);
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_attrs_thunk_aborts() {
+    fn eval_state_require_attrs_select_strict_attrs_thunk_aborts() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let v = make_abort_thunk(&mut es, "test strict attrs abort message");
-            let e = es.require_attrs_select(&v, "a").err().unwrap();
+            let e = es.require_attrs_select_strict(&v, "a").err().unwrap();
             assert_aborted_with(&e, "test strict attrs abort message");
-            let e = es.require_attrs_select_opt(&v, "a").err().unwrap();
+            let e = es.require_attrs_select_opt_strict(&v, "a").err().unwrap();
             assert_aborted_with(&e, "test strict attrs abort message");
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_nul_in_name() {
+    fn eval_state_require_attrs_select_strict_nul_in_name() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
-            let e = es.require_attrs_select(&v, "a\0b").err().unwrap();
+            let e = es.require_attrs_select_strict(&v, "a\0b").err().unwrap();
             assert_eq!(
                 format!("{e:#}"),
-                "require_attrs_select: attrName contains null byte: nul byte found in provided data at position: 1"
+                "require_attrs_select_strict: attrName contains null byte: nul byte found in provided data at position: 1"
             );
-            let e = es.require_attrs_select_opt(&v, "a\0b").err().unwrap();
+            let e = es
+                .require_attrs_select_opt_strict(&v, "a\0b")
+                .err()
+                .unwrap();
             assert_eq!(
                 format!("{e:#}"),
-                "require_attrs_select_opt: attrName contains null byte: nul byte found in provided data at position: 1"
+                "require_attrs_select_opt_strict: attrName contains null byte: nul byte found in provided data at position: 1"
             );
         })
         .unwrap()
@@ -3076,8 +3093,8 @@ mod tests {
             assert_eq!(names.len(), 2);
             assert_eq!(names[0], "a");
             assert_eq!(names[1], "b");
-            let a = es.require_attrs_select(&attrs, "a").unwrap();
-            let b = es.require_attrs_select(&attrs, "b").unwrap();
+            let a = es.require_attrs_select_strict(&attrs, "a").unwrap();
+            let b = es.require_attrs_select_strict(&attrs, "b").unwrap();
             let i = es.require_int(&a).unwrap();
             assert_eq!(i, 1);
             let i = es.require_int(&b).unwrap();
@@ -3103,8 +3120,8 @@ mod tests {
             assert_eq!(names.len(), 2);
             assert_eq!(names[0], "a");
             assert_eq!(names[1], "b");
-            let a = es.require_attrs_select(&attrs, "a").unwrap();
-            let b = es.require_attrs_select(&attrs, "b").unwrap();
+            let a = es.require_attrs_select_strict(&attrs, "a").unwrap();
+            let b = es.require_attrs_select_strict(&attrs, "b").unwrap();
             let i = es.require_int(&a).unwrap();
             assert_eq!(i, 1);
             let i = es.require_int(&b).unwrap();

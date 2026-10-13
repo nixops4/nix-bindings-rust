@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: `EvalState::require_attrs_select` and `EvalState::require_attrs_select_opt` are renamed to `require_attrs_select_strict` and `require_attrs_select_opt_strict`. They force the selected attribute value, and in these bindings an accessor that forces its result has the `_strict` suffix.
 - **Breaking**: `PrimOp::new` no longer takes `&mut EvalState`. Primops are now constructed independent of any evaluation state — the `EvalState` a callback runs in is derived from the eval state Nix hands to the C callback, so the same constructor covers both ad-hoc (attached via `PrimOp::to_value`) and globally-registered (`PrimOp::register`) primops.
   Migration for nixops4-style call sites:
   ```rust
