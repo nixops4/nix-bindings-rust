@@ -687,6 +687,37 @@ impl EvalState {
         })
     }
 
+    /// Selects an attribute name and value by index, without evaluating the value.
+    ///
+    /// Returns [`Err`] if `idx` is out of bounds. `nix_api_util.h` documents `NIX_ERR_KEY` for that case, as an error that typically indicates incorrect usage.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `v` is an evaluated attribute set.
+    /// `nix_api_value.h` requires the value passed to `nix_get_attr_byidx_lazy` to be an evaluated attribute set.
+    #[cfg(nix_at_least = "2.32")]
+    unsafe fn get_attr_byidx_lazy(&mut self, v: &Value, idx: c_uint) -> Result<(String, Value)> {
+        let mut name_ptr: *const c_char = null();
+        let v2 = self.context.check_one_call_or_key_none(|ctx| unsafe {
+            raw::get_attr_byidx_lazy(
+                ctx,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                idx,
+                &mut name_ptr,
+            )
+        })?;
+        let Some(v2) = v2 else {
+            bail!("attribute index {idx} is out of bounds");
+        };
+        let value = unsafe { Value::new(v2) };
+        let name = unsafe { std::ffi::CStr::from_ptr(name_ptr) }
+            .to_str()
+            .map_err(|e| anyhow::format_err!("Nix attrset key is not valid UTF-8: {}", e))?
+            .to_owned();
+        Ok((name, value))
+    }
+
     /// See [`unsorted::EvalStateUnsortedExt::require_attrs_names_unsorted`].
     fn attrs_names_unsorted(&mut self, v: &Value) -> Result<Vec<String>> {
         let t = self.value_type(v)?;
@@ -2386,6 +2417,92 @@ mod tests {
                 format!("{e:#}"),
                 "require_attrs_select_opt: attrName contains null byte: nul byte found in provided data at position: 1"
             );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_does_not_force_value() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let names = es.require_attrs_names_unsorted(&v).unwrap();
+            let mut selected_names = Vec::new();
+            for (i, expected_name) in names.iter().enumerate() {
+                let (name, value) = es.require_attrs_select_idx_unsorted(&v, i as u32).unwrap();
+                assert_eq!(&name, expected_name);
+                selected_names.push(name.clone());
+                match name.as_str() {
+                    "foo" => {
+                        let e = es.force(&value).err().unwrap();
+                        assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+                    }
+                    "bar" => assert_eq!(es.require_int(&value).unwrap(), 1),
+                    "a.b" => assert_eq!(es.require_int(&value).unwrap(), 2),
+                    "" => assert_eq!(es.require_int(&value).unwrap(), 3),
+                    _ => panic!("unexpected attribute name: {name}"),
+                }
+            }
+            selected_names.sort();
+            assert_eq!(selected_names, vec!["", "a.b", "bar", "foo"]);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_invalid_utf8() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(r#"{ ${builtins.substring 0 1 "é"} = 1; }"#, "<test>")
+                .unwrap();
+            let e = es.require_attrs_select_idx_unsorted(&v, 0).err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "Nix attrset key is not valid UTF-8: incomplete utf-8 byte sequence from index 0"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_out_of_bounds() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select_idx_unsorted(&v, 4).err().unwrap();
+            assert_eq!(format!("{e:#}"), "attribute index 4 is out of bounds");
+            let e = es
+                .require_attrs_select_idx_unsorted(&v, u32::MAX)
+                .err()
+                .unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "attribute index 4294967295 is out of bounds"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_errors() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ ]", "<test>").unwrap();
+            let e = es.require_attrs_select_idx_unsorted(&v, 0).err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+
+            let v = make_abort_thunk(&mut es, "test idx abort message");
+            let e = es.require_attrs_select_idx_unsorted(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test idx abort message");
         })
         .unwrap()
     }
