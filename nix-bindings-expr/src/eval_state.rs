@@ -151,6 +151,8 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut, NonNull};
 use std::sync::LazyLock;
 
+pub mod unsorted;
+
 static INIT: LazyLock<Result<()>> = LazyLock::new(|| unsafe {
     gc::GC_allow_register_threads();
     check_call!(raw::libexpr_init(&mut Context::new()))?;
@@ -673,22 +675,20 @@ impl EvalState {
     ///
     /// The names are sorted in byte-wise lexicographic order. From Nix 2.32, `nix_api_value.h` documents this, at `nix_get_attr_name_byidx`, as the order Nix uses when it sorts attributes.
     /// For valid UTF-8 this is also the order by Unicode scalar value, and it is the order of [`String`]'s [`Ord`]. Invalid UTF-8 produces an error, so in that case, sorting does not apply.
+    ///
+    /// See [`unsorted`] for a variant without the sorting.
     #[doc(alias = "keys")]
     #[doc(alias = "attributes")]
     #[doc(alias = "fields")]
     pub fn require_attrs_names(&mut self, v: &Value) -> Result<Vec<String>> {
-        self.require_attrs_names_unsorted(v).map(|mut v| {
+        self.attrs_names_unsorted(v).map(|mut v| {
             v.sort();
             v
         })
     }
 
-    /// For when [`EvalState::require_attrs_names`] isn't fast enough.
-    ///
-    /// Only use when it's ok that the keys are returned in an arbitrary order.
-    #[doc(alias = "keys_unsorted")]
-    #[doc(alias = "attributes_unsorted")]
-    pub fn require_attrs_names_unsorted(&mut self, v: &Value) -> Result<Vec<String>> {
+    /// See [`unsorted::EvalStateUnsortedExt::require_attrs_names_unsorted`].
+    fn attrs_names_unsorted(&mut self, v: &Value) -> Result<Vec<String>> {
         let t = self.value_type(v)?;
         if t != ValueType::AttrSet {
             bail!("expected an attrset, but got a {:?}", t);
@@ -1484,6 +1484,7 @@ pub fn test_init() {
 
 #[cfg(test)]
 mod tests {
+    use super::unsorted::EvalStateUnsortedExt as _;
     use super::*;
     use cstr::cstr;
     use ctor::ctor;
