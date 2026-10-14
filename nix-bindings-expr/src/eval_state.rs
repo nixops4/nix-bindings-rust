@@ -830,13 +830,15 @@ impl EvalState {
             bail!("expected a list, but got a {:?}", t);
         }
 
-        // TODO: Remove this bounds checking once https://github.com/NixOS/nix/pull/14030
-        // is merged, which will add proper bounds checking to the underlying C API.
-        // Currently we perform bounds checking in Rust to avoid undefined behavior.
-        let size = unsafe { check_call!(raw::get_list_size(&mut self.context, v.raw_ptr())) }?;
-
-        if idx >= size {
-            return Ok(None);
+        // From Nix 2.32, `nix_api_util.h` documents `NIX_ERR_KEY` for a list index
+        // that is out of bounds. The headers of older versions do not say what
+        // `nix_get_list_byidx` does with one, so the index is checked here.
+        #[cfg(not(nix_at_least = "2.32"))]
+        {
+            let size = unsafe { check_call!(raw::get_list_size(&mut self.context, v.raw_ptr())) }?;
+            if idx >= size {
+                return Ok(None);
+            }
         }
 
         let v2 = unsafe {
