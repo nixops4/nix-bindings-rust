@@ -676,7 +676,7 @@ impl EvalState {
     /// The names are sorted in byte-wise lexicographic order. From Nix 2.32, `nix_api_value.h` documents this, at `nix_get_attr_name_byidx`, as the order Nix uses when it sorts attributes.
     /// For valid UTF-8 this is also the order by Unicode scalar value, and it is the order of [`String`]'s [`Ord`]. Invalid UTF-8 produces an error, so in that case, sorting does not apply.
     ///
-    /// See [`unsorted`] for a variant without the sorting.
+    /// See [`Self::require_attrs`] (Nix >= 2.32) for the names together with the values, and [`unsorted`] for a variant without the sorting.
     #[doc(alias = "keys")]
     #[doc(alias = "attributes")]
     #[doc(alias = "fields")]
@@ -685,6 +685,50 @@ impl EvalState {
             v.sort();
             v
         })
+    }
+
+    /// Extracts all attributes from an [attribute set][`ValueType::AttrSet`] Nix value, sorted by name, without evaluating the attribute values.
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// The returned values may be unevaluated [thunks](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    ///
+    /// Returns the `(name, value)` pairs in the specified container type (e.g., [`Vec`], [`BTreeMap`][`std::collections::BTreeMap`]).
+    /// The container receives the pairs in the order of [`Self::require_attrs_names`].
+    ///
+    /// Returns [`Err`] if evaluation of the attribute set failed, the value is not an attribute set, or a name is not valid UTF-8.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # use nix_bindings_expr::value::Value;
+    /// # use std::collections::BTreeMap;
+    /// # fn example(es: &mut nix_bindings_expr::eval_state::EvalState, attrs_value: &Value) -> anyhow::Result<()> {
+    /// let vec: Vec<(String, Value)> = es.require_attrs(&attrs_value)?;
+    /// let map: BTreeMap<String, Value> = es.require_attrs(&attrs_value)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(nix_at_least = "2.32" /* get_attr_byidx_lazy */)]
+    #[doc(alias = "entries")]
+    #[doc(alias = "items")]
+    #[doc(alias = "to_vec")]
+    #[doc(alias = "all")]
+    #[doc(alias = "nix_get_attr_byidx_lazy")]
+    pub fn require_attrs<C>(&mut self, v: &Value) -> Result<C>
+    where
+        C: FromIterator<(String, Value)>,
+    {
+        let t = self.value_type(v)?;
+        if t != ValueType::AttrSet {
+            bail!("expected an attrset, but got a {:?}", t);
+        }
+        let size = unsafe { check_call!(raw::get_attrs_size(&mut self.context, v.raw_ptr())) }?;
+        let mut attrs = (0..size)
+            // SAFETY: `v` is an evaluated attribute set; checked above.
+            .map(|i| unsafe { self.get_attr_byidx_lazy(v, i) })
+            .collect::<Result<Vec<_>>>()?;
+        attrs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(attrs.into_iter().collect())
     }
 
     /// Selects an attribute name and value by index, without evaluating the value.
@@ -2060,6 +2104,12 @@ mod tests {
                 es.require_attrs_names(&v).unwrap(),
                 attrs_order_example_names()
             );
+            #[cfg(nix_at_least = "2.32")]
+            {
+                let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+                let names: Vec<String> = attrs.into_iter().map(|(n, _)| n).collect();
+                assert_eq!(names, attrs_order_example_names());
+            }
         })
         .unwrap();
     }
@@ -2554,6 +2604,95 @@ mod tests {
             assert_eq!(
                 format!("{e:#}"),
                 "require_attrs_has: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_does_not_force_values() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+            let names: Vec<&str> = attrs.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, vec!["", "a.b", "bar", "foo"]);
+            assert_eq!(es.require_int(&attrs[0].1).unwrap(), 3);
+            assert_eq!(es.require_int(&attrs[1].1).unwrap(), 2);
+            assert_eq!(es.require_int(&attrs[2].1).unwrap(), 1);
+            let e = es.force(&attrs[3].1).err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_container() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let attrs: std::collections::BTreeMap<String, Value> = es.require_attrs(&v).unwrap();
+            let names: Vec<&str> = attrs.keys().map(String::as_str).collect();
+            assert_eq!(names, vec!["", "a.b", "bar", "foo"]);
+            assert_eq!(es.require_int(&attrs["a.b"]).unwrap(), 2);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_empty() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("{ }", "<test>").unwrap();
+            let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+            assert!(attrs.is_empty());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_forces_attrs() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_thunk(&mut es, "{ a = 1; }");
+            assert!(es.value_type_unforced(&v).is_none());
+            let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+            assert_eq!(attrs.len(), 1);
+            assert_eq!(attrs[0].0, "a");
+            assert_eq!(es.require_int(&attrs[0].1).unwrap(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_errors() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ ]", "<test>").unwrap();
+            let e = es.require_attrs::<Vec<_>>(&v).err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+
+            let v = make_abort_thunk(&mut es, "test require_attrs abort message");
+            let e = es.require_attrs::<Vec<_>>(&v).err().unwrap();
+            assert_aborted_with(&e, "test require_attrs abort message");
+
+            let v = es
+                .eval_from_string(r#"{ ${builtins.substring 0 1 "é"} = 1; }"#, "<test>")
+                .unwrap();
+            let e = es.require_attrs::<Vec<_>>(&v).err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "Nix attrset key is not valid UTF-8: incomplete utf-8 byte sequence from index 0"
             );
         })
         .unwrap()

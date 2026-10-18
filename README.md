@@ -69,6 +69,7 @@ fn main() -> anyhow::Result<()> {
 
 ```rust
 use nix_bindings_expr::eval_state::EvalState;
+use nix_bindings_expr::value::Value;
 
 // Evaluate and extract different types
 let int_value = eval_state.eval_from_string("42", "<example>")?;
@@ -78,7 +79,8 @@ let str_value = eval_state.eval_from_string("\"hello\"", "<example>")?;
 let text = eval_state.require_string(&str_value)?;
 
 let attr_value = eval_state.eval_from_string("{ x = 1; y = 2; }", "<example>")?;
-let attrs = eval_state.require_attrs(&attr_value)?;
+// Requires Nix >= 2.32.
+let attrs: Vec<(String, Value)> = eval_state.require_attrs(&attr_value)?;
 ```
 
 ### Working with Lists
