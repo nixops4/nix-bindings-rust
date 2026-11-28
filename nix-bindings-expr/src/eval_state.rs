@@ -671,7 +671,8 @@ impl EvalState {
     ///
     /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
     ///
-    /// NOTE: this currently implements its own sorting, which probably matches Nix's implementation, but is not guaranteed.
+    /// The names are sorted in byte-wise lexicographic order. From Nix 2.32, `nix_api_value.h` documents this, at `nix_get_attr_name_byidx`, as the order Nix uses when it sorts attributes.
+    /// For valid UTF-8 this is also the order by Unicode scalar value, and it is the order of [`String`]'s [`Ord`]. Invalid UTF-8 produces an error, so in that case, sorting does not apply.
     #[doc(alias = "keys")]
     #[doc(alias = "attributes")]
     #[doc(alias = "fields")]
