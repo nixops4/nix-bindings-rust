@@ -353,7 +353,9 @@ mod tests {
             .outputs(&flake_settings, &mut eval_state)
             .unwrap();
 
-        let hello = eval_state.require_attrs_select(&outputs, "hello").unwrap();
+        let hello = eval_state
+            .require_attrs_select_strict(&outputs, "hello")
+            .unwrap();
         let hello = eval_state.require_string(&hello).unwrap();
 
         assert_eq!(hello, "potato");
@@ -486,7 +488,9 @@ mod tests {
             .outputs(&flake_settings, &mut eval_state)
             .unwrap();
 
-        let hello = eval_state.require_attrs_select(&outputs, "hello").unwrap();
+        let hello = eval_state
+            .require_attrs_select_strict(&outputs, "hello")
+            .unwrap();
         let hello = eval_state.require_string(&hello).unwrap();
 
         assert_eq!(hello, "BOB");
@@ -527,7 +531,9 @@ mod tests {
         let outputs = locked_flake
             .outputs(&flake_settings, &mut eval_state)
             .unwrap();
-        let hello = eval_state.require_attrs_select(&outputs, "hello").unwrap();
+        let hello = eval_state
+            .require_attrs_select_strict(&outputs, "hello")
+            .unwrap();
         let hello = eval_state.require_string(&hello).unwrap();
         assert_eq!(hello, "BOB");
 
@@ -547,7 +553,9 @@ mod tests {
         let outputs = locked_flake
             .outputs(&flake_settings, &mut eval_state)
             .unwrap();
-        let hello = eval_state.require_attrs_select(&outputs, "hello").unwrap();
+        let hello = eval_state
+            .require_attrs_select_strict(&outputs, "hello")
+            .unwrap();
         let hello = eval_state.require_string(&hello).unwrap();
         assert_eq!(hello, "BOB");
 
@@ -581,7 +589,9 @@ mod tests {
         let outputs = locked_flake
             .outputs(&flake_settings, &mut eval_state)
             .unwrap();
-        let hello = eval_state.require_attrs_select(&outputs, "hello").unwrap();
+        let hello = eval_state
+            .require_attrs_select_strict(&outputs, "hello")
+            .unwrap();
         let hello = eval_state.require_string(&hello).unwrap();
         assert_eq!(hello, "Claire");
 
@@ -604,7 +614,9 @@ mod tests {
         let outputs = locked_flake
             .outputs(&flake_settings, &mut eval_state)
             .unwrap();
-        let hello = eval_state.require_attrs_select(&outputs, "hello").unwrap();
+        let hello = eval_state
+            .require_attrs_select_strict(&outputs, "hello")
+            .unwrap();
         let hello = eval_state.require_string(&hello).unwrap();
         assert_eq!(hello, "BOB");
 

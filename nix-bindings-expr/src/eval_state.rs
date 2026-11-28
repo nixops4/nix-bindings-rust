@@ -51,8 +51,8 @@
 //!   Evaluate only the structure needed
 //! - **Strict methods** (e.g., [`require_list_strict`](EvalState::require_list_strict)):
 //!   Force full evaluation of all contained values
-//! - **Selective methods** (e.g., [`require_list_select_idx_strict`](EvalState::require_list_select_idx_strict)):
-//!   Evaluate only the accessed elements
+//! - **Selecting methods** (e.g., [`require_list_select_idx`](EvalState::require_list_select_idx) (Nix >= 2.32) and [`require_list_select_idx_strict`](EvalState::require_list_select_idx_strict)):
+//!   Evaluate the container; with `_strict`, also the accessed element
 //!
 //! ## Laziness and Strictness
 //!
@@ -150,6 +150,8 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::ptr::{null, null_mut, NonNull};
 use std::sync::LazyLock;
+
+pub mod unsorted;
 
 static INIT: LazyLock<Result<()>> = LazyLock::new(|| unsafe {
     gc::GC_allow_register_threads();
@@ -480,7 +482,7 @@ impl EvalState {
 
     /// Returns the type of a value without forcing [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html).
     ///
-    /// Returns [`None`] if the value is an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    /// Returns [`None`] if the value is a [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness), failed or not yet evaluated.
     ///
     /// Returns [`Some`] if the value is already evaluated.
     ///
@@ -497,7 +499,7 @@ impl EvalState {
     }
     /// Returns the [type][`ValueType`] of a value, [forcing][`EvalState::force`] [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) if necessary.
     ///
-    /// Forces evaluation if the value is an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    /// Forces evaluation if [`value_type_unforced`](Self::value_type_unforced) returns [`None`], that is, for a [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness), failed or not yet evaluated.
     ///
     /// Evaluation may fail, producing an [`Err`].
     ///
@@ -523,7 +525,7 @@ impl EvalState {
     }
     /// Extracts the value from an [integer][`ValueType::Int`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is an integer.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an integer.
     ///
     /// Returns the integer value if successful, or an [`Err`] if evaluation failed or the value is not an integer.
     ///
@@ -560,7 +562,7 @@ impl EvalState {
 
     /// Extracts the value from a [boolean][`ValueType::Bool`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a boolean.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a boolean.
     ///
     /// Returns the boolean value if successful, or an [`Err`] if evaluation failed or the value is not a boolean.
     #[doc(alias = "boolean")]
@@ -578,7 +580,7 @@ impl EvalState {
     ///
     /// Floats should not be in the Nix language. Avoid them if you can.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a float.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a float.
     /// An [integer][`ValueType::Int`] is not converted; it is an error like any other type.
     ///
     /// Returns the float value if successful, or an [`Err`] if evaluation failed or the value is not a float.
@@ -595,7 +597,7 @@ impl EvalState {
 
     /// Extracts the file system path from a [path][`ValueType::Path`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a path.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a path.
     ///
     /// A system path is absolute, relative to the presumed file system root of the evaluating process.
     /// This is the only kind of path value that Nix currently exposes.
@@ -619,7 +621,7 @@ impl EvalState {
 
     /// Extracts all elements from a [list][`ValueType::List`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a list.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
     ///
     /// Returns the contained values in the specified container type (e.g., [`Vec`], [`VecDeque`][`std::collections::VecDeque`], etc.).
     ///
@@ -667,27 +669,101 @@ impl EvalState {
             .collect()
     }
 
-    /// Evaluate, and require that the [`Value`] is a Nix [`ValueType::AttrSet`].
+    /// Extracts the attribute names from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
-    /// Returns a list of the keys in the attrset.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
     ///
-    /// NOTE: this currently implements its own sorting, which probably matches Nix's implementation, but is not guaranteed.
+    /// The names are sorted in byte-wise lexicographic order. From Nix 2.32, `nix_api_value.h` documents this, at `nix_get_attr_name_byidx`, as the order Nix uses when it sorts attributes.
+    /// For valid UTF-8 this is also the order by Unicode scalar value, and it is the order of [`String`]'s [`Ord`]. Invalid UTF-8 produces an error, so in that case, sorting does not apply.
+    ///
+    /// See [`Self::require_attrs`] (Nix >= 2.32) for the names together with the values, and [`unsorted`] for a variant without the sorting.
     #[doc(alias = "keys")]
     #[doc(alias = "attributes")]
     #[doc(alias = "fields")]
     pub fn require_attrs_names(&mut self, v: &Value) -> Result<Vec<String>> {
-        self.require_attrs_names_unsorted(v).map(|mut v| {
+        self.attrs_names_unsorted(v).map(|mut v| {
             v.sort();
             v
         })
     }
 
-    /// For when [`EvalState::require_attrs_names`] isn't fast enough.
+    /// Extracts all attributes from an [attribute set][`ValueType::AttrSet`] Nix value, sorted by name, without evaluating the attribute values.
     ///
-    /// Only use when it's ok that the keys are returned in an arbitrary order.
-    #[doc(alias = "keys_unsorted")]
-    #[doc(alias = "attributes_unsorted")]
-    pub fn require_attrs_names_unsorted(&mut self, v: &Value) -> Result<Vec<String>> {
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// The returned values may be unevaluated [thunks](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    ///
+    /// Returns the `(name, value)` pairs in the specified container type (e.g., [`Vec`], [`BTreeMap`][`std::collections::BTreeMap`]).
+    /// The container receives the pairs in the order of [`Self::require_attrs_names`].
+    ///
+    /// Returns [`Err`] if evaluation of the attribute set failed, the value is not an attribute set, or a name is not valid UTF-8.
+    ///
+    /// # Examples
+    ///
+    /// ```rust,no_run
+    /// # use nix_bindings_expr::value::Value;
+    /// # use std::collections::BTreeMap;
+    /// # fn example(es: &mut nix_bindings_expr::eval_state::EvalState, attrs_value: &Value) -> anyhow::Result<()> {
+    /// let vec: Vec<(String, Value)> = es.require_attrs(&attrs_value)?;
+    /// let map: BTreeMap<String, Value> = es.require_attrs(&attrs_value)?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    #[cfg(nix_at_least = "2.32" /* get_attr_byidx_lazy */)]
+    #[doc(alias = "entries")]
+    #[doc(alias = "items")]
+    #[doc(alias = "to_vec")]
+    #[doc(alias = "all")]
+    #[doc(alias = "nix_get_attr_byidx_lazy")]
+    pub fn require_attrs<C>(&mut self, v: &Value) -> Result<C>
+    where
+        C: FromIterator<(String, Value)>,
+    {
+        let t = self.value_type(v)?;
+        if t != ValueType::AttrSet {
+            bail!("expected an attrset, but got a {:?}", t);
+        }
+        let size = unsafe { check_call!(raw::get_attrs_size(&mut self.context, v.raw_ptr())) }?;
+        let mut attrs = (0..size)
+            // SAFETY: `v` is an evaluated attribute set; checked above.
+            .map(|i| unsafe { self.get_attr_byidx_lazy(v, i) })
+            .collect::<Result<Vec<_>>>()?;
+        attrs.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(attrs.into_iter().collect())
+    }
+
+    /// Selects an attribute name and value by index, without evaluating the value.
+    ///
+    /// Returns [`Err`] if `idx` is out of bounds. `nix_api_util.h` documents `NIX_ERR_KEY` for that case, as an error that typically indicates incorrect usage.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `v` is an evaluated attribute set.
+    /// `nix_api_value.h` requires the value passed to `nix_get_attr_byidx_lazy` to be an evaluated attribute set.
+    #[cfg(nix_at_least = "2.32")]
+    unsafe fn get_attr_byidx_lazy(&mut self, v: &Value, idx: c_uint) -> Result<(String, Value)> {
+        let mut name_ptr: *const c_char = null();
+        let v2 = self.context.check_one_call_or_key_none(|ctx| unsafe {
+            raw::get_attr_byidx_lazy(
+                ctx,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                idx,
+                &mut name_ptr,
+            )
+        })?;
+        let Some(v2) = v2 else {
+            bail!("attribute index {idx} is out of bounds");
+        };
+        let value = unsafe { Value::new(v2) };
+        let name = unsafe { std::ffi::CStr::from_ptr(name_ptr) }
+            .to_str()
+            .map_err(|e| anyhow::format_err!("Nix attrset key is not valid UTF-8: {}", e))?
+            .to_owned();
+        Ok((name, value))
+    }
+
+    /// See [`unsorted::EvalStateUnsortedExt::require_attrs_names_unsorted`].
+    fn attrs_names_unsorted(&mut self, v: &Value) -> Result<Vec<String>> {
         let t = self.value_type(v)?;
         if t != ValueType::AttrSet {
             bail!("expected an attrset, but got a {:?}", t);
@@ -712,14 +788,48 @@ impl EvalState {
         Ok(attrs)
     }
 
-    /// Extracts an attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
+    /// Returns whether an [attribute set][`ValueType::AttrSet`] Nix value has an attribute, like [`builtins.hasAttr`](https://nix.dev/manual/nix/latest/language/builtins.html#builtins-hasAttr).
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is an attribute set.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// Does not evaluate the attribute value.
     ///
-    /// Returns the attribute value if found, or an [`Err`] if evaluation failed, the attribute doesn't exist, or the value is not an attribute set.
+    /// Returns [`Err`] if evaluation of the attribute set failed or the value is not an attribute set.
+    #[doc(alias = "has_attr")]
+    #[doc(alias = "hasAttr")]
+    #[doc(alias = "contains_key")]
+    #[doc(alias = "nix_has_attr_byname")]
+    #[doc(alias = "has_attr_byname")]
+    pub fn require_attrs_has(&mut self, v: &Value, attr_name: &str) -> Result<bool> {
+        let t = self.value_type(v)?;
+        if t != ValueType::AttrSet {
+            bail!("expected an attrset, but got a {:?}", t);
+        }
+        let attr_name = CString::new(attr_name)
+            .with_context(|| "require_attrs_has: attrName contains null byte")?;
+        unsafe {
+            check_call!(raw::has_attr_byname(
+                &mut self.context,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                attr_name.as_ptr()
+            ))
+        }
+    }
+
+    /// Selects an attribute value from an [attribute set][`ValueType::AttrSet`] Nix value, without evaluating the attribute value.
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// The returned value may be an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    ///
+    /// Returns the attribute value if found, or an [`Err`] if evaluation of the attribute set failed, the attribute doesn't exist, or the value is not an attribute set.
+    ///
+    /// See [`Self::require_attrs_select_strict`] for a variant that also evaluates the attribute value.
+    #[cfg(nix_at_least = "2.32" /* get_attr_byname_lazy */)]
     #[doc(alias = "get_attr")]
     #[doc(alias = "attribute")]
     #[doc(alias = "field")]
+    #[doc(alias = "nix_get_attr_byname_lazy")]
+    #[doc(alias = "get_attr_byname_lazy")]
     pub fn require_attrs_select(&mut self, v: &Value, attr_name: &str) -> Result<Value> {
         let t = self.value_type(v)?;
         if t != ValueType::AttrSet {
@@ -727,6 +837,85 @@ impl EvalState {
         }
         let attr_name = CString::new(attr_name)
             .with_context(|| "require_attrs_select: attrName contains null byte")?;
+        // SAFETY: `v` is an evaluated attribute set; checked above.
+        match unsafe { self.get_attr_byname_lazy(v, &attr_name) }? {
+            Some(v) => Ok(v),
+            None => bail!("attribute `{}` not found", attr_name.to_string_lossy()),
+        }
+    }
+
+    /// Selects an optional attribute value from an [attribute set][`ValueType::AttrSet`] Nix value, without evaluating the attribute value.
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// The returned value may be an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    ///
+    /// Returns [`Err`] if evaluation of the attribute set failed or the value is not an attribute set.
+    ///
+    /// Returns `Ok(None)` if the attribute is not present.
+    ///
+    /// Returns `Ok(Some(value))` if the attribute is present.
+    ///
+    /// See [`Self::require_attrs_select_opt_strict`] for a variant that also evaluates the attribute value.
+    #[cfg(nix_at_least = "2.32" /* get_attr_byname_lazy */)]
+    #[doc(alias = "nix_get_attr_byname_lazy")]
+    #[doc(alias = "get_attr_byname_lazy")]
+    #[doc(alias = "get_attr_opt")]
+    #[doc(alias = "try_get")]
+    #[doc(alias = "maybe_get")]
+    pub fn require_attrs_select_opt(
+        &mut self,
+        v: &Value,
+        attr_name: &str,
+    ) -> Result<Option<Value>> {
+        let t = self.value_type(v)?;
+        if t != ValueType::AttrSet {
+            bail!("expected an attrset, but got a {:?}", t);
+        }
+        let attr_name = CString::new(attr_name)
+            .with_context(|| "require_attrs_select_opt: attrName contains null byte")?;
+        // SAFETY: `v` is an evaluated attribute set; checked above.
+        unsafe { self.get_attr_byname_lazy(v, &attr_name) }
+    }
+
+    /// Selects an attribute value by name, without evaluating the value.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure that `v` is an evaluated attribute set.
+    /// `nix_api_value.h` requires the value passed to `nix_get_attr_byname_lazy` to be an evaluated attribute set.
+    #[cfg(nix_at_least = "2.32")]
+    unsafe fn get_attr_byname_lazy(
+        &mut self,
+        v: &Value,
+        attr_name: &std::ffi::CStr,
+    ) -> Result<Option<Value>> {
+        let v2 = unsafe {
+            check_call_opt_key!(raw::get_attr_byname_lazy(
+                &mut self.context,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                attr_name.as_ptr()
+            ))
+        }?;
+        Ok(v2.map(|x| unsafe { Value::new(x) }))
+    }
+
+    /// Extracts an attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// Also forces the selected attribute value to WHNF.
+    ///
+    /// Returns the attribute value if found, or an [`Err`] if evaluation failed, the attribute doesn't exist, or the value is not an attribute set.
+    #[doc(alias = "get_attr")]
+    #[doc(alias = "attribute")]
+    #[doc(alias = "field")]
+    pub fn require_attrs_select_strict(&mut self, v: &Value, attr_name: &str) -> Result<Value> {
+        let t = self.value_type(v)?;
+        if t != ValueType::AttrSet {
+            bail!("expected an attrset, but got a {:?}", t);
+        }
+        let attr_name = CString::new(attr_name)
+            .with_context(|| "require_attrs_select_strict: attrName contains null byte")?;
         unsafe {
             let v2 = check_call!(raw::get_attr_byname(
                 &mut self.context,
@@ -753,7 +942,8 @@ impl EvalState {
 
     /// Extracts an optional attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is an attribute set.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
+    /// Also forces the selected attribute value to WHNF, if present.
     ///
     /// Returns [`Err`] if evaluation failed or the value is not an attribute set.
     ///
@@ -765,7 +955,7 @@ impl EvalState {
     #[doc(alias = "get_attr_opt")]
     #[doc(alias = "try_get")]
     #[doc(alias = "maybe_get")]
-    pub fn require_attrs_select_opt(
+    pub fn require_attrs_select_opt_strict(
         &mut self,
         v: &Value,
         attr_name: &str,
@@ -775,7 +965,7 @@ impl EvalState {
             bail!("expected an attrset, but got a {:?}", t);
         }
         let attr_name = CString::new(attr_name)
-            .with_context(|| "require_attrs_select_opt: attrName contains null byte")?;
+            .with_context(|| "require_attrs_select_opt_strict: attrName contains null byte")?;
         let v2 = unsafe {
             check_call_opt_key!(raw::get_attr_byname(
                 &mut self.context,
@@ -789,7 +979,7 @@ impl EvalState {
 
     /// Returns the number of elements in a [list][`ValueType::List`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) of the list structure and verifies the value is a list.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
     ///
     /// Individual elements remain as lazy [thunks](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness) and are not evaluated.
     #[doc(alias = "length")]
@@ -806,10 +996,45 @@ impl EvalState {
         Ok(ret)
     }
 
+    /// Selects an element from a [list][`ValueType::List`] Nix value by index, without evaluating the element.
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
+    /// The returned value may be an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    ///
+    /// Returns `Ok(Some(value))` if the element is found.
+    ///
+    /// Returns `Ok(None)` if the index is out of bounds.
+    ///
+    /// Returns [`Err`] if evaluation of the list failed or the value is not a list.
+    ///
+    /// See [`Self::require_list_select_idx_strict`] for a variant that also evaluates the element.
+    #[cfg(nix_at_least = "2.32" /* get_list_byidx_lazy */)]
+    #[doc(alias = "get")]
+    #[doc(alias = "index")]
+    #[doc(alias = "at")]
+    #[doc(alias = "nix_get_list_byidx_lazy")]
+    #[doc(alias = "get_list_byidx_lazy")]
+    pub fn require_list_select_idx(&mut self, v: &Value, idx: u32) -> Result<Option<Value>> {
+        let t = self.value_type(v)?;
+        if t != ValueType::List {
+            bail!("expected a list, but got a {:?}", t);
+        }
+        // SAFETY: `v` is an evaluated list; checked above.
+        let v2 = unsafe {
+            check_call_opt_key!(raw::get_list_byidx_lazy(
+                &mut self.context,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                idx
+            ))
+        }?;
+        Ok(v2.map(|x| unsafe { Value::new(x) }))
+    }
+
     /// Extracts an element from a [list][`ValueType::List`] Nix value by index.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a list.
-    /// Forces evaluation of the selected element, similar to [`Self::require_attrs_select`].
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
+    /// Forces the selected element to WHNF, similar to [`Self::require_attrs_select_strict`].
     ///
     /// Returns `Ok(Some(value))` if the element is found.
     ///
@@ -827,13 +1052,15 @@ impl EvalState {
             bail!("expected a list, but got a {:?}", t);
         }
 
-        // TODO: Remove this bounds checking once https://github.com/NixOS/nix/pull/14030
-        // is merged, which will add proper bounds checking to the underlying C API.
-        // Currently we perform bounds checking in Rust to avoid undefined behavior.
-        let size = unsafe { check_call!(raw::get_list_size(&mut self.context, v.raw_ptr())) }?;
-
-        if idx >= size {
-            return Ok(None);
+        // From Nix 2.32, `nix_api_util.h` documents `NIX_ERR_KEY` for a list index
+        // that is out of bounds. The headers of older versions do not say what
+        // `nix_get_list_byidx` does with one, so the index is checked here.
+        #[cfg(not(nix_at_least = "2.32"))]
+        {
+            let size = unsafe { check_call!(raw::get_list_size(&mut self.context, v.raw_ptr())) }?;
+            if idx >= size {
+                return Ok(None);
+            }
         }
 
         let v2 = unsafe {
@@ -973,7 +1200,7 @@ impl EvalState {
     }
     /// Extracts a string value from a [string][`ValueType::String`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a string.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a string.
     /// Returns the string value if successful, or an [`Err`] if evaluation failed or the value is not a string.
     ///
     /// NOTE: this will be replaced by two methods, one that also returns the context, and one that checks that the context is empty.
@@ -990,7 +1217,7 @@ impl EvalState {
     }
     /// Realises a [string][`ValueType::String`] Nix value with context information.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html), verifies the value is a string, and builds any derivations
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF, verifies the value is a string, and builds any derivations
     /// referenced in the [string context](https://nix.dev/manual/nix/latest/language/string-context.html) if required.
     #[doc(alias = "realize_string")]
     #[doc(alias = "string_with_context")]
@@ -1481,6 +1708,7 @@ pub fn test_init() {
 
 #[cfg(test)]
 mod tests {
+    use super::unsorted::EvalStateUnsortedExt as _;
     use super::*;
     use cstr::cstr;
     use ctor::ctor;
@@ -1705,6 +1933,76 @@ mod tests {
         .unwrap();
     }
 
+    /// Asserts that the error text of `e` ends in a line that contains `message`.
+    ///
+    /// The lines before the last are the Nix trace, which can quote the `abort` expression, so
+    /// they are not searched. The rest of the last line is Nix's wording, which the test does
+    /// not pin.
+    #[track_caller]
+    fn assert_aborted_with(e: &anyhow::Error, message: &str) {
+        let s = format!("{e:#}");
+        let last = s.lines().last().unwrap();
+        assert!(
+            last.contains(message),
+            "the last line does not contain {message:?}: {s}"
+        );
+    }
+
+    /// Returns a thunk that aborts with `message` when forced.
+    fn make_abort_thunk(es: &mut EvalState, message: &str) -> Value {
+        let f = es
+            .eval_from_string(&format!("_: abort \"{message}\""), "<test>")
+            .unwrap();
+        es.new_value_apply(&f, &f).unwrap()
+    }
+
+    #[test]
+    fn eval_state_value_type_failed_thunk_rethrows() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test failed thunk abort message");
+            for _ in 0..2 {
+                let e = es.require_int(&v).err().unwrap();
+                assert_aborted_with(&e, "test failed thunk abort message");
+                assert!(es.value_type_unforced(&v).is_none());
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.34.0pre")]
+    fn eval_state_value_type_failed_thunk_retries_recoverable_error() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, []).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let call_count = std::cell::Cell::new(0u32);
+            let v = es
+                .new_value_thunk(
+                    "recoverable_test",
+                    Box::new(move |es: &mut EvalState| {
+                        let count = call_count.get();
+                        call_count.set(count + 1);
+                        if count == 0 {
+                            Err(primop::RecoverableError::new("transient failure").into())
+                        } else {
+                            es.new_value_int(42)
+                        }
+                    }),
+                )
+                .unwrap();
+            let e = es.require_int(&v).err().unwrap();
+            assert!(
+                e.to_string().contains("transient failure"),
+                "unexpected error: {e:#}"
+            );
+            assert!(es.value_type_unforced(&v).is_none());
+            assert_eq!(es.require_int(&v).unwrap(), 42);
+        })
+        .unwrap();
+    }
+
     #[test]
     fn eval_state_value_attrs_names_empty() {
         gc_registering_current_thread(|| {
@@ -1766,18 +2064,68 @@ mod tests {
         .unwrap();
     }
 
+    /// An attribute set whose sorted names differ between orders that agree on ASCII.
+    /// By signed `char`, `é`, U+FFFD and U+1F600 sort before `Z`, because their bytes are 0x80 and above.
+    /// By UTF-16 code unit, U+1F600 (a surrogate pair from 0xD83D) sorts before U+FFFD.
+    const ATTRS_ORDER_EXAMPLE: &str =
+        // Nix has no escape for U+FFFD, so the Rust literal puts the character itself into the Nix source.
+        "{ \"😀\" = 1; \"z\" = 2; \"\u{FFFD}\" = 3; \"é\" = 4; \"aa\" = 5; \"Z\" = 6; \"\" = 7; \"a\" = 8; }";
+
+    /// The expected names of [`ATTRS_ORDER_EXAMPLE`], in byte order.
+    fn attrs_order_example_names() -> Vec<String> {
+        ["", "Z", "a", "aa", "z", "é", "\u{FFFD}", "😀"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// `builtins.attrNames` of `expr`, as Nix sorts it.
+    fn nix_attr_names(es: &mut EvalState, expr: &str) -> Vec<String> {
+        let v = es
+            .eval_from_string(&format!("builtins.attrNames ({expr})"), "<test>")
+            .unwrap();
+        let elems: Vec<Value> = es.require_list_strict(&v).unwrap();
+        elems
+            .iter()
+            .map(|e| es.require_string(e).unwrap())
+            .collect()
+    }
+
     #[test]
-    fn eval_state_require_attrs_select() {
+    fn eval_state_require_attrs_names_order_matches_nix() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            assert_eq!(
+                nix_attr_names(&mut es, ATTRS_ORDER_EXAMPLE),
+                attrs_order_example_names()
+            );
+            let v = es.eval_from_string(ATTRS_ORDER_EXAMPLE, "<test>").unwrap();
+            assert_eq!(
+                es.require_attrs_names(&v).unwrap(),
+                attrs_order_example_names()
+            );
+            #[cfg(nix_at_least = "2.32")]
+            {
+                let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+                let names: Vec<String> = attrs.into_iter().map(|(n, _)| n).collect();
+                assert_eq!(names, attrs_order_example_names());
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_strict() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let a = es.require_attrs_select(&v, "a").unwrap();
-            let b = es.require_attrs_select(&v, "b").unwrap();
+            let a = es.require_attrs_select_strict(&v, "a").unwrap();
+            let b = es.require_attrs_select_strict(&v, "b").unwrap();
             assert_eq!(es.require_string(&a).unwrap(), "aye");
             assert_eq!(es.require_string(&b).unwrap(), "bee");
-            let missing = es.require_attrs_select(&v, "c");
+            let missing = es.require_attrs_select_strict(&v, "c");
             match missing {
                 Ok(_) => panic!("expected an error"),
                 Err(e) => {
@@ -1793,27 +2141,27 @@ mod tests {
     }
 
     #[test]
-    fn eval_state_require_attrs_select_forces_thunk() {
+    fn eval_state_require_attrs_select_strict_forces_thunk() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = make_thunk(&mut es, expr);
             assert!(es.value_type_unforced(&v).is_none());
-            let r = es.require_attrs_select(&v, "a");
+            let r = es.require_attrs_select_strict(&v, "a");
             assert!(r.is_ok());
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_error() {
+    fn eval_state_require_attrs_select_strict_error() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = throw "oh no the error"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let r = es.require_attrs_select(&v, "a");
+            let r = es.require_attrs_select_strict(&v, "a");
             match r {
                 Ok(_) => panic!("expected an error"),
                 Err(e) => {
@@ -1828,44 +2176,50 @@ mod tests {
     }
 
     #[test]
-    fn eval_state_require_attrs_select_opt() {
+    fn eval_state_require_attrs_select_opt_strict() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let a = es.require_attrs_select_opt(&v, "a").unwrap().unwrap();
-            let b = es.require_attrs_select_opt(&v, "b").unwrap().unwrap();
+            let a = es
+                .require_attrs_select_opt_strict(&v, "a")
+                .unwrap()
+                .unwrap();
+            let b = es
+                .require_attrs_select_opt_strict(&v, "b")
+                .unwrap()
+                .unwrap();
             assert_eq!(es.require_string(&a).unwrap(), "aye");
             assert_eq!(es.require_string(&b).unwrap(), "bee");
-            let c = es.require_attrs_select_opt(&v, "c").unwrap();
+            let c = es.require_attrs_select_opt_strict(&v, "c").unwrap();
             assert!(c.is_none());
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_opt_forces_thunk() {
+    fn eval_state_require_attrs_select_opt_strict_forces_thunk() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = "aye"; b = "bee"; }"#;
             let v = make_thunk(&mut es, expr);
             assert!(es.value_type_unforced(&v).is_none());
-            let r = es.require_attrs_select_opt(&v, "a");
+            let r = es.require_attrs_select_opt_strict(&v, "a");
             assert!(r.is_ok());
         })
         .unwrap()
     }
 
     #[test]
-    fn eval_state_require_attrs_select_opt_error() {
+    fn eval_state_require_attrs_select_opt_strict_error() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
             let mut es = EvalState::new(store, []).unwrap();
             let expr = r#"{ a = throw "oh no the error"; }"#;
             let v = es.eval_from_string(expr, "<test>").unwrap();
-            let r = es.require_attrs_select_opt(&v, "a");
+            let r = es.require_attrs_select_opt_strict(&v, "a");
             match r {
                 Ok(_) => panic!("expected an error"),
                 Err(e) => {
@@ -1875,6 +2229,471 @@ mod tests {
                     }
                 }
             }
+        })
+        .unwrap()
+    }
+
+    const ATTRS_EXAMPLE_1: &str =
+        r#"{ foo = abort "test attribute foo's abort message"; bar = 1; "a.b" = 2; "" = 3; }"#;
+
+    const FOO_ABORT_MESSAGE: &str = "test attribute foo's abort message";
+
+    #[test]
+    fn eval_state_require_attrs_select_strict_forces_value() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select_strict(&v, "foo").err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+            let e = es.require_attrs_select_opt_strict(&v, "foo").err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_strict_forces_value_to_whnf() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(
+                    r#"{ a = [ (abort "test nested abort message") ]; }"#,
+                    "<test>",
+                )
+                .unwrap();
+            let a = es.require_attrs_select_strict(&v, "a").unwrap();
+            assert_eq!(es.require_list_size(&a).unwrap(), 1);
+            let a = es
+                .require_attrs_select_opt_strict(&v, "a")
+                .unwrap()
+                .unwrap();
+            assert_eq!(es.require_list_size(&a).unwrap(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_strict_quoted_names() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let a_b = es.require_attrs_select_strict(&v, "a.b").unwrap();
+            assert_eq!(es.require_int(&a_b).unwrap(), 2);
+            let empty = es.require_attrs_select_strict(&v, "").unwrap();
+            assert_eq!(es.require_int(&empty).unwrap(), 3);
+            let a_b = es
+                .require_attrs_select_opt_strict(&v, "a.b")
+                .unwrap()
+                .unwrap();
+            assert_eq!(es.require_int(&a_b).unwrap(), 2);
+            let empty = es.require_attrs_select_opt_strict(&v, "").unwrap().unwrap();
+            assert_eq!(es.require_int(&empty).unwrap(), 3);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_strict_attrs_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test strict attrs abort message");
+            let e = es.require_attrs_select_strict(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test strict attrs abort message");
+            let e = es.require_attrs_select_opt_strict(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test strict attrs abort message");
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_strict_nul_in_name() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select_strict(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_select_strict: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+            let e = es
+                .require_attrs_select_opt_strict(&v, "a\0b")
+                .err()
+                .unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_select_opt_strict: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_names_invalid_utf8() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(r#"{ ${builtins.substring 0 1 "é"} = 1; }"#, "<test>")
+                .unwrap();
+            let e = es.require_attrs_names(&v).err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "Nix attrset key is not valid UTF-8: incomplete utf-8 byte sequence from index 0"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_does_not_force_value() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let foo = es.require_attrs_select(&v, "foo").unwrap();
+            let e = es.force(&foo).err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+            let bar = es.require_attrs_select(&v, "bar").unwrap();
+            assert_eq!(es.require_int(&bar).unwrap(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_opt_does_not_force_value() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let foo = es.require_attrs_select_opt(&v, "foo").unwrap().unwrap();
+            let e = es.force(&foo).err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+            let bar = es.require_attrs_select_opt(&v, "bar").unwrap().unwrap();
+            assert_eq!(es.require_int(&bar).unwrap(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_absent() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let lazy = es.require_attrs_select(&v, "c").err().unwrap();
+            let strict = es.require_attrs_select_strict(&v, "c").err().unwrap();
+            assert_eq!(format!("{lazy:#}"), "attribute `c` not found");
+            assert_eq!(format!("{strict:#}"), "attribute `c` not found");
+            assert!(es.require_attrs_select_opt(&v, "c").unwrap().is_none());
+            assert!(es
+                .require_attrs_select_opt_strict(&v, "c")
+                .unwrap()
+                .is_none());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_quoted_names() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let a_b = es.require_attrs_select(&v, "a.b").unwrap();
+            assert_eq!(es.require_int(&a_b).unwrap(), 2);
+            let empty = es.require_attrs_select(&v, "").unwrap();
+            assert_eq!(es.require_int(&empty).unwrap(), 3);
+            let a_b = es.require_attrs_select_opt(&v, "a.b").unwrap().unwrap();
+            assert_eq!(es.require_int(&a_b).unwrap(), 2);
+            let empty = es.require_attrs_select_opt(&v, "").unwrap().unwrap();
+            assert_eq!(es.require_int(&empty).unwrap(), 3);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_not_attrs() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ 1 ]", "<test>").unwrap();
+            let e = es.require_attrs_select(&v, "a").err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+            let e = es.require_attrs_select_opt(&v, "a").err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_attrs_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test attrs abort message");
+            let e = es.require_attrs_select(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test attrs abort message");
+            let e = es.require_attrs_select_opt(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test attrs abort message");
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_nul_in_name() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_select: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+            let e = es.require_attrs_select_opt(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_select_opt: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_does_not_force_value() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let names = es.require_attrs_names_unsorted(&v).unwrap();
+            let mut selected_names = Vec::new();
+            for (i, expected_name) in names.iter().enumerate() {
+                let (name, value) = es.require_attrs_select_idx_unsorted(&v, i as u32).unwrap();
+                assert_eq!(&name, expected_name);
+                selected_names.push(name.clone());
+                match name.as_str() {
+                    "foo" => {
+                        let e = es.force(&value).err().unwrap();
+                        assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+                    }
+                    "bar" => assert_eq!(es.require_int(&value).unwrap(), 1),
+                    "a.b" => assert_eq!(es.require_int(&value).unwrap(), 2),
+                    "" => assert_eq!(es.require_int(&value).unwrap(), 3),
+                    _ => panic!("unexpected attribute name: {name}"),
+                }
+            }
+            selected_names.sort();
+            assert_eq!(selected_names, vec!["", "a.b", "bar", "foo"]);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_invalid_utf8() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(r#"{ ${builtins.substring 0 1 "é"} = 1; }"#, "<test>")
+                .unwrap();
+            let e = es.require_attrs_select_idx_unsorted(&v, 0).err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "Nix attrset key is not valid UTF-8: incomplete utf-8 byte sequence from index 0"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_out_of_bounds() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select_idx_unsorted(&v, 4).err().unwrap();
+            assert_eq!(format!("{e:#}"), "attribute index 4 is out of bounds");
+            let e = es
+                .require_attrs_select_idx_unsorted(&v, u32::MAX)
+                .err()
+                .unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "attribute index 4294967295 is out of bounds"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_select_idx_unsorted_errors() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ ]", "<test>").unwrap();
+            let e = es.require_attrs_select_idx_unsorted(&v, 0).err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+
+            let v = make_abort_thunk(&mut es, "test idx abort message");
+            let e = es.require_attrs_select_idx_unsorted(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test idx abort message");
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_has() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            assert!(es.require_attrs_has(&v, "bar").unwrap());
+            assert!(!es.require_attrs_has(&v, "c").unwrap());
+            // Does not evaluate the attribute value
+            assert!(es.require_attrs_has(&v, "foo").unwrap());
+            assert!(es.require_attrs_has(&v, "a.b").unwrap());
+            assert!(es.require_attrs_has(&v, "").unwrap());
+            assert!(!es.require_attrs_has(&v, "a").unwrap());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_has_forces_attrs() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_thunk(&mut es, "{ a = 1; }");
+            assert!(es.value_type_unforced(&v).is_none());
+            assert!(es.require_attrs_has(&v, "a").unwrap());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_has_errors() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ ]", "<test>").unwrap();
+            let e = es.require_attrs_has(&v, "a").err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+
+            let v = make_abort_thunk(&mut es, "test has abort message");
+            let e = es.require_attrs_has(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test has abort message");
+
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_has(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_has: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_does_not_force_values() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+            let names: Vec<&str> = attrs.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, vec!["", "a.b", "bar", "foo"]);
+            assert_eq!(es.require_int(&attrs[0].1).unwrap(), 3);
+            assert_eq!(es.require_int(&attrs[1].1).unwrap(), 2);
+            assert_eq!(es.require_int(&attrs[2].1).unwrap(), 1);
+            let e = es.force(&attrs[3].1).err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_container() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let attrs: std::collections::BTreeMap<String, Value> = es.require_attrs(&v).unwrap();
+            let names: Vec<&str> = attrs.keys().map(String::as_str).collect();
+            assert_eq!(names, vec!["", "a.b", "bar", "foo"]);
+            assert_eq!(es.require_int(&attrs["a.b"]).unwrap(), 2);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_empty() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("{ }", "<test>").unwrap();
+            let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+            assert!(attrs.is_empty());
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_forces_attrs() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_thunk(&mut es, "{ a = 1; }");
+            assert!(es.value_type_unforced(&v).is_none());
+            let attrs: Vec<(String, Value)> = es.require_attrs(&v).unwrap();
+            assert_eq!(attrs.len(), 1);
+            assert_eq!(attrs[0].0, "a");
+            assert_eq!(es.require_int(&attrs[0].1).unwrap(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_attrs_errors() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("[ ]", "<test>").unwrap();
+            let e = es.require_attrs::<Vec<_>>(&v).err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected an attrset, but got a List");
+
+            let v = make_abort_thunk(&mut es, "test require_attrs abort message");
+            let e = es.require_attrs::<Vec<_>>(&v).err().unwrap();
+            assert_aborted_with(&e, "test require_attrs abort message");
+
+            let v = es
+                .eval_from_string(r#"{ ${builtins.substring 0 1 "é"} = 1; }"#, "<test>")
+                .unwrap();
+            let e = es.require_attrs::<Vec<_>>(&v).err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "Nix attrset key is not valid UTF-8: incomplete utf-8 byte sequence from index 0"
+            );
         })
         .unwrap()
     }
@@ -2854,8 +3673,8 @@ mod tests {
             assert_eq!(names.len(), 2);
             assert_eq!(names[0], "a");
             assert_eq!(names[1], "b");
-            let a = es.require_attrs_select(&attrs, "a").unwrap();
-            let b = es.require_attrs_select(&attrs, "b").unwrap();
+            let a = es.require_attrs_select_strict(&attrs, "a").unwrap();
+            let b = es.require_attrs_select_strict(&attrs, "b").unwrap();
             let i = es.require_int(&a).unwrap();
             assert_eq!(i, 1);
             let i = es.require_int(&b).unwrap();
@@ -2881,8 +3700,8 @@ mod tests {
             assert_eq!(names.len(), 2);
             assert_eq!(names[0], "a");
             assert_eq!(names[1], "b");
-            let a = es.require_attrs_select(&attrs, "a").unwrap();
-            let b = es.require_attrs_select(&attrs, "b").unwrap();
+            let a = es.require_attrs_select_strict(&attrs, "a").unwrap();
+            let b = es.require_attrs_select_strict(&attrs, "b").unwrap();
             let i = es.require_int(&a).unwrap();
             assert_eq!(i, 1);
             let i = es.require_int(&b).unwrap();
@@ -3289,6 +4108,106 @@ mod tests {
                     assert!(err_msg.contains("expected a list, but got a"));
                 }
             }
+        })
+        .unwrap();
+    }
+
+    const LIST_ABORT_INT1: &str = r#"[ (abort "test list element 0 abort message") 1 ]"#;
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_does_not_force_element() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(LIST_ABORT_INT1, "<test>").unwrap();
+            let elem0 = es.require_list_select_idx(&v, 0).unwrap().unwrap();
+            let e = es.force(&elem0).err().unwrap();
+            assert_aborted_with(&e, "test list element 0 abort message");
+            let elem1 = es.require_list_select_idx(&v, 1).unwrap().unwrap();
+            assert_eq!(es.require_int(&elem1).unwrap(), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_require_list_select_idx_strict_forces_element() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(LIST_ABORT_INT1, "<test>").unwrap();
+            let e = es.require_list_select_idx_strict(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test list element 0 abort message");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_require_list_select_idx_strict_forces_element_to_whnf() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(r#"[ [ (abort "test nested abort message") ] ]"#, "<test>")
+                .unwrap();
+            let elem = es.require_list_select_idx_strict(&v, 0).unwrap().unwrap();
+            assert_eq!(es.require_list_size(&elem).unwrap(), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_require_list_select_idx_strict_list_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test strict list abort message");
+            let e = es.require_list_select_idx_strict(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test strict list abort message");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_out_of_bounds() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(LIST_ABORT_INT1, "<test>").unwrap();
+            assert!(es.require_list_select_idx(&v, 2).unwrap().is_none());
+            assert!(es.require_list_select_idx_strict(&v, 2).unwrap().is_none());
+            assert!(es.require_list_select_idx(&v, u32::MAX).unwrap().is_none());
+            assert!(es
+                .require_list_select_idx_strict(&v, u32::MAX)
+                .unwrap()
+                .is_none());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_not_list() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("{ }", "<test>").unwrap();
+            let e = es.require_list_select_idx(&v, 0).err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected a list, but got a AttrSet");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_list_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test list abort message");
+            let e = es.require_list_select_idx(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test list abort message");
         })
         .unwrap();
     }

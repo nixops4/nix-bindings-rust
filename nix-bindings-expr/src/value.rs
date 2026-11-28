@@ -40,7 +40,7 @@ pub enum ValueType {
 impl ValueType {
     /// Convert a raw value type to a [`ValueType`].
     ///
-    /// Return [`None`] if the Value is still a thunk (i.e. not yet evaluated).
+    /// Return [`None`] if the Value is still a thunk (i.e. not yet evaluated or failed).
     ///
     /// Return `Some(`[`ValueType::Unknown`]`)` if the value type is not recognized.
     pub(crate) fn from_raw(raw: raw::ValueType) -> Option<ValueType> {
@@ -57,6 +57,11 @@ impl ValueType {
             raw::ValueType_NIX_TYPE_STRING => Some(ValueType::String),
 
             raw::ValueType_NIX_TYPE_THUNK => None,
+            // A failed thunk is still a thunk. Returning None makes EvalState::value_type
+            // force it, which gives its error again, or retries the evaluation after a
+            // recoverable error (`NIX_ERR_RECOVERABLE` in `nix_api_util.h`).
+            #[cfg(nix_at_least = "2.34.0pre")]
+            raw::ValueType_NIX_TYPE_FAILED => None,
 
             // This would happen if a new type of value is added in Nix.
             _ => Some(ValueType::Unknown),

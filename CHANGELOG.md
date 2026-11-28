@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `EvalState::require_attrs_select` and `EvalState::require_attrs_select_opt` select an attribute by name without evaluating its value. These names forced the value before this release; see the rename under Changed. Requires Nix >= 2.32.
+- `EvalState::require_attrs_has` returns whether an attribute set has an attribute, like `builtins.hasAttr`.
+- `EvalStateUnsortedExt::require_attrs_select_idx_unsorted` selects an attribute name and value by index, in the evaluator's internal order, without evaluating the value. An out-of-bounds index is an error. Requires Nix >= 2.32.
+- `EvalState::require_list_select_idx` selects a list element without evaluating it. Requires Nix >= 2.32.
+- `EvalState::require_attrs` returns all attributes of a set as `(name, value)` pairs sorted by name, without evaluating the values, in any `FromIterator` container such as `Vec` or `BTreeMap`. Requires Nix >= 2.32.
 - `EvalStateBuilder::set_setting` for configuring evaluator settings (e.g. `pure-eval`) without relying on global config state. Requires Nix >= 2.36. ([#69] by [@adisbladis])
 - `PrimOp::to_value` — attach a primop to a fresh function `Value` in a given `EvalState`. Replaces `EvalState::new_value_primop`.
 - `PrimOp::register` — register a primop as a global builtin via `nix_register_primop`, making it callable from every `EvalState` created afterwards. Statically-registered builtins were not previously expressible through the crate.
@@ -20,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking**: `EvalState::require_attrs_select` and `EvalState::require_attrs_select_opt` are renamed to `require_attrs_select_strict` and `require_attrs_select_opt_strict`. They force the selected attribute value, and in these bindings an accessor that forces its result has the `_strict` suffix.
+  With Nix >= 2.32, the old names now select without forcing the attribute value, with the same signature, so existing calls still compile. A caller that relies on the forcing, for example to see an evaluation error at the selection, has to switch to the `_strict` name. With Nix < 2.32, the C API has no lazy selection, so only the `_strict` names exist and a call to an old name does not compile.
+- **Breaking**: `EvalState::require_attrs_names_unsorted` is now a method of the extension trait `eval_state::unsorted::EvalStateUnsortedExt`. Attribute order is an evaluator internal that Nix expressions cannot see, and others should generally ignore, so it stays out of the main `EvalState` interface. Migration: add `use nix_bindings_expr::eval_state::unsorted::EvalStateUnsortedExt as _;`.
 - **Breaking**: `PrimOp::new` no longer takes `&mut EvalState`. Primops are now constructed independent of any evaluation state — the `EvalState` a callback runs in is derived from the eval state Nix hands to the C callback, so the same constructor covers both ad-hoc (attached via `PrimOp::to_value`) and globally-registered (`PrimOp::register`) primops.
   Migration for nixops4-style call sites:
   ```rust
@@ -37,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `EvalStateWeak` and `EvalState::weak_ref` — no longer needed now that the primop callback derives its `EvalState` from Nix's callback argument.
 - `EvalState::store` accessor and `impl Clone for EvalState` — see above.
+
+### Fixed
+
+- The `EvalState::require_*` methods giving a type error in place of the evaluation error, with Nix >= 2.34, when called on a thunk whose evaluation had already failed. `EvalState::value_type_unforced` mapped the C API value type of a failed thunk, `NIX_TYPE_FAILED`, to `Some(ValueType::Unknown)`, so `EvalState::value_type` returned `Ok(ValueType::Unknown)`. `value_type_unforced` now returns `None` for it, as for any thunk, so `value_type` and the `require_*` methods force it again.
 
 ## [0.2.1] - 2026-05-16
 
