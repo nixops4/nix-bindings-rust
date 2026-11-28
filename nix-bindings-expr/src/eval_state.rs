@@ -1949,6 +1949,113 @@ mod tests {
         .unwrap()
     }
 
+    const ATTRS_EXAMPLE_1: &str =
+        r#"{ foo = abort "test attribute foo's abort message"; bar = 1; "a.b" = 2; "" = 3; }"#;
+
+    const FOO_ABORT_MESSAGE: &str = "test attribute foo's abort message";
+
+    #[test]
+    fn eval_state_require_attrs_select_forces_value() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select(&v, "foo").err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+            let e = es.require_attrs_select_opt(&v, "foo").err().unwrap();
+            assert_aborted_with(&e, FOO_ABORT_MESSAGE);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_forces_value_to_whnf() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(
+                    r#"{ a = [ (abort "test nested abort message") ]; }"#,
+                    "<test>",
+                )
+                .unwrap();
+            let a = es.require_attrs_select(&v, "a").unwrap();
+            assert_eq!(es.require_list_size(&a).unwrap(), 1);
+            let a = es.require_attrs_select_opt(&v, "a").unwrap().unwrap();
+            assert_eq!(es.require_list_size(&a).unwrap(), 1);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_quoted_names() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let a_b = es.require_attrs_select(&v, "a.b").unwrap();
+            assert_eq!(es.require_int(&a_b).unwrap(), 2);
+            let empty = es.require_attrs_select(&v, "").unwrap();
+            assert_eq!(es.require_int(&empty).unwrap(), 3);
+            let a_b = es.require_attrs_select_opt(&v, "a.b").unwrap().unwrap();
+            assert_eq!(es.require_int(&a_b).unwrap(), 2);
+            let empty = es.require_attrs_select_opt(&v, "").unwrap().unwrap();
+            assert_eq!(es.require_int(&empty).unwrap(), 3);
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_attrs_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test strict attrs abort message");
+            let e = es.require_attrs_select(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test strict attrs abort message");
+            let e = es.require_attrs_select_opt(&v, "a").err().unwrap();
+            assert_aborted_with(&e, "test strict attrs abort message");
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_select_nul_in_name() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(ATTRS_EXAMPLE_1, "<test>").unwrap();
+            let e = es.require_attrs_select(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_select: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+            let e = es.require_attrs_select_opt(&v, "a\0b").err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "require_attrs_select_opt: attrName contains null byte: nul byte found in provided data at position: 1"
+            );
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_names_invalid_utf8() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(r#"{ ${builtins.substring 0 1 "é"} = 1; }"#, "<test>")
+                .unwrap();
+            let e = es.require_attrs_names(&v).err().unwrap();
+            assert_eq!(
+                format!("{e:#}"),
+                "Nix attrset key is not valid UTF-8: incomplete utf-8 byte sequence from index 0"
+            );
+        })
+        .unwrap()
+    }
+
     #[test]
     fn eval_state_value_string() {
         gc_registering_current_thread(|| {
@@ -3359,6 +3466,46 @@ mod tests {
                     assert!(err_msg.contains("expected a list, but got a"));
                 }
             }
+        })
+        .unwrap();
+    }
+
+    const LIST_ABORT_INT1: &str = r#"[ (abort "test list element 0 abort message") 1 ]"#;
+
+    #[test]
+    fn eval_state_require_list_select_idx_strict_forces_element() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(LIST_ABORT_INT1, "<test>").unwrap();
+            let e = es.require_list_select_idx_strict(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test list element 0 abort message");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_require_list_select_idx_strict_forces_element_to_whnf() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es
+                .eval_from_string(r#"[ [ (abort "test nested abort message") ] ]"#, "<test>")
+                .unwrap();
+            let elem = es.require_list_select_idx_strict(&v, 0).unwrap().unwrap();
+            assert_eq!(es.require_list_size(&elem).unwrap(), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_require_list_select_idx_strict_list_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test strict list abort message");
+            let e = es.require_list_select_idx_strict(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test strict list abort message");
         })
         .unwrap();
     }
