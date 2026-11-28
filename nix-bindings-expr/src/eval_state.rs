@@ -1836,6 +1836,50 @@ mod tests {
         .unwrap();
     }
 
+    /// An attribute set whose sorted names differ between orders that agree on ASCII.
+    /// By signed `char`, `é`, U+FFFD and U+1F600 sort before `Z`, because their bytes are 0x80 and above.
+    /// By UTF-16 code unit, U+1F600 (a surrogate pair from 0xD83D) sorts before U+FFFD.
+    const ATTRS_ORDER_EXAMPLE: &str =
+        // Nix has no escape for U+FFFD, so the Rust literal puts the character itself into the Nix source.
+        "{ \"😀\" = 1; \"z\" = 2; \"\u{FFFD}\" = 3; \"é\" = 4; \"aa\" = 5; \"Z\" = 6; \"\" = 7; \"a\" = 8; }";
+
+    /// The expected names of [`ATTRS_ORDER_EXAMPLE`], in byte order.
+    fn attrs_order_example_names() -> Vec<String> {
+        ["", "Z", "a", "aa", "z", "é", "\u{FFFD}", "😀"]
+            .map(String::from)
+            .to_vec()
+    }
+
+    /// `builtins.attrNames` of `expr`, as Nix sorts it.
+    fn nix_attr_names(es: &mut EvalState, expr: &str) -> Vec<String> {
+        let v = es
+            .eval_from_string(&format!("builtins.attrNames ({expr})"), "<test>")
+            .unwrap();
+        let elems: Vec<Value> = es.require_list_strict(&v).unwrap();
+        elems
+            .iter()
+            .map(|e| es.require_string(e).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn eval_state_require_attrs_names_order_matches_nix() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            assert_eq!(
+                nix_attr_names(&mut es, ATTRS_ORDER_EXAMPLE),
+                attrs_order_example_names()
+            );
+            let v = es.eval_from_string(ATTRS_ORDER_EXAMPLE, "<test>").unwrap();
+            assert_eq!(
+                es.require_attrs_names(&v).unwrap(),
+                attrs_order_example_names()
+            );
+        })
+        .unwrap();
+    }
+
     #[test]
     fn eval_state_require_attrs_select() {
         gc_registering_current_thread(|| {
