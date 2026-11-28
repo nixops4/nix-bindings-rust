@@ -51,8 +51,8 @@
 //!   Evaluate only the structure needed
 //! - **Strict methods** (e.g., [`require_list_strict`](EvalState::require_list_strict)):
 //!   Force full evaluation of all contained values
-//! - **Selective methods** (e.g., [`require_list_select_idx_strict`](EvalState::require_list_select_idx_strict)):
-//!   Evaluate only the accessed elements
+//! - **Selecting methods** (e.g., [`require_list_select_idx`](EvalState::require_list_select_idx) (Nix >= 2.32) and [`require_list_select_idx_strict`](EvalState::require_list_select_idx_strict)):
+//!   Evaluate the container; with `_strict`, also the accessed element
 //!
 //! ## Laziness and Strictness
 //!
@@ -891,6 +891,41 @@ impl EvalState {
         }
         let ret = unsafe { check_call!(raw::get_list_size(&mut self.context, v.raw_ptr())) }?;
         Ok(ret)
+    }
+
+    /// Selects an element from a [list][`ValueType::List`] Nix value by index, without evaluating the element.
+    ///
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
+    /// The returned value may be an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    ///
+    /// Returns `Ok(Some(value))` if the element is found.
+    ///
+    /// Returns `Ok(None)` if the index is out of bounds.
+    ///
+    /// Returns [`Err`] if evaluation of the list failed or the value is not a list.
+    ///
+    /// See [`Self::require_list_select_idx_strict`] for a variant that also evaluates the element.
+    #[cfg(nix_at_least = "2.32" /* get_list_byidx_lazy */)]
+    #[doc(alias = "get")]
+    #[doc(alias = "index")]
+    #[doc(alias = "at")]
+    #[doc(alias = "nix_get_list_byidx_lazy")]
+    #[doc(alias = "get_list_byidx_lazy")]
+    pub fn require_list_select_idx(&mut self, v: &Value, idx: u32) -> Result<Option<Value>> {
+        let t = self.value_type(v)?;
+        if t != ValueType::List {
+            bail!("expected a list, but got a {:?}", t);
+        }
+        // SAFETY: `v` is an evaluated list; checked above.
+        let v2 = unsafe {
+            check_call_opt_key!(raw::get_list_byidx_lazy(
+                &mut self.context,
+                v.raw_ptr(),
+                self.eval_state.as_ptr(),
+                idx
+            ))
+        }?;
+        Ok(v2.map(|x| unsafe { Value::new(x) }))
     }
 
     /// Extracts an element from a [list][`ValueType::List`] Nix value by index.
@@ -3744,6 +3779,22 @@ mod tests {
     const LIST_ABORT_INT1: &str = r#"[ (abort "test list element 0 abort message") 1 ]"#;
 
     #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_does_not_force_element() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(LIST_ABORT_INT1, "<test>").unwrap();
+            let elem0 = es.require_list_select_idx(&v, 0).unwrap().unwrap();
+            let e = es.force(&elem0).err().unwrap();
+            assert_aborted_with(&e, "test list element 0 abort message");
+            let elem1 = es.require_list_select_idx(&v, 1).unwrap().unwrap();
+            assert_eq!(es.require_int(&elem1).unwrap(), 1);
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn eval_state_require_list_select_idx_strict_forces_element() {
         gc_registering_current_thread(|| {
             let store = Store::open(None, HashMap::new()).unwrap();
@@ -3777,6 +3828,50 @@ mod tests {
             let v = make_abort_thunk(&mut es, "test strict list abort message");
             let e = es.require_list_select_idx_strict(&v, 0).err().unwrap();
             assert_aborted_with(&e, "test strict list abort message");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_out_of_bounds() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string(LIST_ABORT_INT1, "<test>").unwrap();
+            assert!(es.require_list_select_idx(&v, 2).unwrap().is_none());
+            assert!(es.require_list_select_idx_strict(&v, 2).unwrap().is_none());
+            assert!(es.require_list_select_idx(&v, u32::MAX).unwrap().is_none());
+            assert!(es
+                .require_list_select_idx_strict(&v, u32::MAX)
+                .unwrap()
+                .is_none());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_not_list() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = es.eval_from_string("{ }", "<test>").unwrap();
+            let e = es.require_list_select_idx(&v, 0).err().unwrap();
+            assert_eq!(format!("{e:#}"), "expected a list, but got a AttrSet");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.32")]
+    fn eval_state_require_list_select_idx_list_thunk_aborts() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test list abort message");
+            let e = es.require_list_select_idx(&v, 0).err().unwrap();
+            assert_aborted_with(&e, "test list abort message");
         })
         .unwrap();
     }
