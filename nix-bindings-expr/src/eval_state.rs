@@ -523,7 +523,7 @@ impl EvalState {
     }
     /// Extracts the value from an [integer][`ValueType::Int`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is an integer.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an integer.
     ///
     /// Returns the integer value if successful, or an [`Err`] if evaluation failed or the value is not an integer.
     ///
@@ -560,7 +560,7 @@ impl EvalState {
 
     /// Extracts the value from a [boolean][`ValueType::Bool`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a boolean.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a boolean.
     ///
     /// Returns the boolean value if successful, or an [`Err`] if evaluation failed or the value is not a boolean.
     #[doc(alias = "boolean")]
@@ -578,7 +578,7 @@ impl EvalState {
     ///
     /// Floats should not be in the Nix language. Avoid them if you can.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a float.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a float.
     /// An [integer][`ValueType::Int`] is not converted; it is an error like any other type.
     ///
     /// Returns the float value if successful, or an [`Err`] if evaluation failed or the value is not a float.
@@ -595,7 +595,7 @@ impl EvalState {
 
     /// Extracts the file system path from a [path][`ValueType::Path`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a path.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a path.
     ///
     /// A system path is absolute, relative to the presumed file system root of the evaluating process.
     /// This is the only kind of path value that Nix currently exposes.
@@ -619,7 +619,7 @@ impl EvalState {
 
     /// Extracts all elements from a [list][`ValueType::List`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a list.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
     ///
     /// Returns the contained values in the specified container type (e.g., [`Vec`], [`VecDeque`][`std::collections::VecDeque`], etc.).
     ///
@@ -667,9 +667,9 @@ impl EvalState {
             .collect()
     }
 
-    /// Evaluate, and require that the [`Value`] is a Nix [`ValueType::AttrSet`].
+    /// Extracts the attribute names from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
-    /// Returns a list of the keys in the attrset.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
     ///
     /// NOTE: this currently implements its own sorting, which probably matches Nix's implementation, but is not guaranteed.
     #[doc(alias = "keys")]
@@ -714,7 +714,7 @@ impl EvalState {
 
     /// Extracts an attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is an attribute set.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
     ///
     /// Returns the attribute value if found, or an [`Err`] if evaluation failed, the attribute doesn't exist, or the value is not an attribute set.
     #[doc(alias = "get_attr")]
@@ -753,7 +753,7 @@ impl EvalState {
 
     /// Extracts an optional attribute value from an [attribute set][`ValueType::AttrSet`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is an attribute set.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is an attribute set.
     ///
     /// Returns [`Err`] if evaluation failed or the value is not an attribute set.
     ///
@@ -789,7 +789,7 @@ impl EvalState {
 
     /// Returns the number of elements in a [list][`ValueType::List`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) of the list structure and verifies the value is a list.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
     ///
     /// Individual elements remain as lazy [thunks](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness) and are not evaluated.
     #[doc(alias = "length")]
@@ -808,8 +808,8 @@ impl EvalState {
 
     /// Extracts an element from a [list][`ValueType::List`] Nix value by index.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a list.
-    /// Forces evaluation of the selected element, similar to [`Self::require_attrs_select`].
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a list.
+    /// Forces the selected element to WHNF, similar to [`Self::require_attrs_select`].
     ///
     /// Returns `Ok(Some(value))` if the element is found.
     ///
@@ -973,7 +973,7 @@ impl EvalState {
     }
     /// Extracts a string value from a [string][`ValueType::String`] Nix value.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) and verifies the value is a string.
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF and verifies the value is a string.
     /// Returns the string value if successful, or an [`Err`] if evaluation failed or the value is not a string.
     ///
     /// NOTE: this will be replaced by two methods, one that also returns the context, and one that checks that the context is empty.
@@ -990,7 +990,7 @@ impl EvalState {
     }
     /// Realises a [string][`ValueType::String`] Nix value with context information.
     ///
-    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html), verifies the value is a string, and builds any derivations
+    /// Forces [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) to WHNF, verifies the value is a string, and builds any derivations
     /// referenced in the [string context](https://nix.dev/manual/nix/latest/language/string-context.html) if required.
     #[doc(alias = "realize_string")]
     #[doc(alias = "string_with_context")]
