@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EvalStateWeak` and `EvalState::weak_ref` — no longer needed now that the primop callback derives its `EvalState` from Nix's callback argument.
 - `EvalState::store` accessor and `impl Clone for EvalState` — see above.
 
+### Fixed
+
+- The `EvalState::require_*` methods giving a type error in place of the evaluation error, with Nix >= 2.34, when called on a thunk whose evaluation had already failed. `EvalState::value_type_unforced` mapped the C API value type of a failed thunk, `NIX_TYPE_FAILED`, to `Some(ValueType::Unknown)`, so `EvalState::value_type` returned `Ok(ValueType::Unknown)`. `value_type_unforced` now returns `None` for it, as for any thunk, so `value_type` and the `require_*` methods force it again.
+
 ## [0.2.1] - 2026-05-16
 
 ### Added

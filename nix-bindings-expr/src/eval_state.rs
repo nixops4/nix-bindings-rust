@@ -480,7 +480,7 @@ impl EvalState {
 
     /// Returns the type of a value without forcing [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html).
     ///
-    /// Returns [`None`] if the value is an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    /// Returns [`None`] if the value is a [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness), failed or not yet evaluated.
     ///
     /// Returns [`Some`] if the value is already evaluated.
     ///
@@ -497,7 +497,7 @@ impl EvalState {
     }
     /// Returns the [type][`ValueType`] of a value, [forcing][`EvalState::force`] [evaluation](https://nix.dev/manual/nix/latest/language/evaluation.html) if necessary.
     ///
-    /// Forces evaluation if the value is an unevaluated [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness).
+    /// Forces evaluation if [`value_type_unforced`](Self::value_type_unforced) returns [`None`], that is, for a [thunk](https://nix.dev/manual/nix/latest/language/evaluation.html#laziness), failed or not yet evaluated.
     ///
     /// Evaluation may fail, producing an [`Err`].
     ///
@@ -1701,6 +1701,76 @@ mod tests {
             let v = make_thunk(&mut es, "1");
             let t = es.value_type_unforced(&v);
             assert!(t.is_none());
+        })
+        .unwrap();
+    }
+
+    /// Asserts that the error text of `e` ends in a line that contains `message`.
+    ///
+    /// The lines before the last are the Nix trace, which can quote the `abort` expression, so
+    /// they are not searched. The rest of the last line is Nix's wording, which the test does
+    /// not pin.
+    #[track_caller]
+    fn assert_aborted_with(e: &anyhow::Error, message: &str) {
+        let s = format!("{e:#}");
+        let last = s.lines().last().unwrap();
+        assert!(
+            last.contains(message),
+            "the last line does not contain {message:?}: {s}"
+        );
+    }
+
+    /// Returns a thunk that aborts with `message` when forced.
+    fn make_abort_thunk(es: &mut EvalState, message: &str) -> Value {
+        let f = es
+            .eval_from_string(&format!("_: abort \"{message}\""), "<test>")
+            .unwrap();
+        es.new_value_apply(&f, &f).unwrap()
+    }
+
+    #[test]
+    fn eval_state_value_type_failed_thunk_rethrows() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, HashMap::new()).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let v = make_abort_thunk(&mut es, "test failed thunk abort message");
+            for _ in 0..2 {
+                let e = es.require_int(&v).err().unwrap();
+                assert_aborted_with(&e, "test failed thunk abort message");
+                assert!(es.value_type_unforced(&v).is_none());
+            }
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.34.0pre")]
+    fn eval_state_value_type_failed_thunk_retries_recoverable_error() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, []).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let call_count = std::cell::Cell::new(0u32);
+            let v = es
+                .new_value_thunk(
+                    "recoverable_test",
+                    Box::new(move |es: &mut EvalState| {
+                        let count = call_count.get();
+                        call_count.set(count + 1);
+                        if count == 0 {
+                            Err(primop::RecoverableError::new("transient failure").into())
+                        } else {
+                            es.new_value_int(42)
+                        }
+                    }),
+                )
+                .unwrap();
+            let e = es.require_int(&v).err().unwrap();
+            assert!(
+                e.to_string().contains("transient failure"),
+                "unexpected error: {e:#}"
+            );
+            assert!(es.value_type_unforced(&v).is_none());
+            assert_eq!(es.require_int(&v).unwrap(), 42);
         })
         .unwrap();
     }
