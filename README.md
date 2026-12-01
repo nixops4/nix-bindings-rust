@@ -1,8 +1,10 @@
-# Latest unreleased
+# nix-bindings-rust API documentation
+
+## Latest unreleased
 
 [development](./development) shows what's on [`main`](https://github.com/nixops4/nix-bindings-rust).
 
-# Released
+## Released
 
 As published on `crates.io`.
 
