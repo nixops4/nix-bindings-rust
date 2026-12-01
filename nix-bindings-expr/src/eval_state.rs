@@ -1384,7 +1384,9 @@ impl EvalState {
         }
     }
 
-    /// Alias of [`primop::PrimOp::to_value`]
+    /// Alias of [`primop::PrimOp::to_value`].
+    ///
+    /// Prefer `to_value`; this alias will be deprecated in a later release.
     pub fn new_value_primop(&mut self, primop: primop::PrimOp) -> Result<Value> {
         primop.to_value(self)
     }
@@ -3482,6 +3484,33 @@ mod tests {
             assert!(t == ValueType::Int);
             let i = es.require_int(&v).unwrap();
             assert!(i == 15);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn eval_state_new_value_primop() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, []).unwrap();
+            let mut es = EvalState::new(store, []).unwrap();
+            let primop = primop::PrimOp::new(
+                primop::PrimOpMeta {
+                    name: cstr!("testFunction"),
+                    args: [cstr!("a")],
+                    doc: cstr!("test function"),
+                },
+                Box::new(|es, [a]| {
+                    let a = es.require_int(a)?;
+                    es.new_value_int(a + 1)
+                }),
+            )
+            .unwrap();
+
+            let f = es.new_value_primop(primop).unwrap();
+
+            let a = es.new_value_int(2).unwrap();
+            let v = es.call(f, a).unwrap();
+            assert_eq!(es.require_int(&v).unwrap(), 3);
         })
         .unwrap();
     }
