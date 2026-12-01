@@ -7,7 +7,9 @@
     nix-cargo-integration.inputs.nixpkgs.follows = "nixpkgs";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
-    # optional input
+    # Development only! Uncomment to build and test this repo against Nix from source.
+    # Dependents choose their Nix with perSystem.nix-bindings-rust.nixPackage.
+    # Listed here only because dev/flake.nix does not support --override-input.
     # nix.url = "github:NixOS/nix";
     # nix.inputs.nixpkgs.follows = "nixpkgs";
   };
