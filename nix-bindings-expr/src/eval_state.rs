@@ -1384,7 +1384,9 @@ impl EvalState {
         }
     }
 
-    /// Alias of [`primop::PrimOp::to_value`]
+    /// Alias of [`primop::PrimOp::to_value`].
+    ///
+    /// Prefer `to_value`; this alias will be deprecated in a later release.
     pub fn new_value_primop(&mut self, primop: primop::PrimOp) -> Result<Value> {
         primop.to_value(self)
     }
