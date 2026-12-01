@@ -1,6 +1,6 @@
 [package]
 name = "nix-bindings-util"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "LGPL-2.1"
 description = "Rust bindings to Nix utility library"
@@ -13,7 +13,7 @@ path = "src/lib.rs"
 
 [dependencies]
 anyhow = "1.0"
-nix-bindings-util-sys = { path = "../nix-bindings-util-sys", version = "0.3.0" }
+nix-bindings-util-sys = { path = "../nix-bindings-util-sys", version = "0.3.1" }
 
 [dev-dependencies]
 ctor = "0.2"
