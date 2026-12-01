@@ -1,0 +1,4 @@
+# Jekyll leaves out paths that start with an underscore. rustdoc writes one for
+# each such module, for example nix_bindings_expr::value::__private.
+include:
+  - __private
