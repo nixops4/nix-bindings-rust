@@ -15,13 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `EvalState::require_list_select_idx` selects a list element without evaluating it. Requires Nix >= 2.32.
 - `EvalState::require_attrs` returns all attributes of a set as `(name, value)` pairs sorted by name, without evaluating the values, in any `FromIterator` container such as `Vec` or `BTreeMap`. Requires Nix >= 2.32.
 - `EvalStateBuilder::set_setting` for configuring evaluator settings (e.g. `pure-eval`) without relying on global config state. Requires Nix >= 2.36. ([#69] by [@adisbladis])
-- `PrimOp::to_value` — attach a primop to a fresh function `Value` in a given `EvalState`. Replaces `EvalState::new_value_primop`.
+- `PrimOp::to_value` — attach a primop to a fresh function `Value` in a given `EvalState`. Supersedes `EvalState::new_value_primop`, which remains as an alias and will be deprecated in a later release.
 - `PrimOp::register` — register a primop as a global builtin via `nix_register_primop`, making it callable from every `EvalState` created afterwards. Statically-registered builtins were not previously expressible through the crate.
 - `EvalState::new_value_bool`.
 - `EvalState::new_value_null`.
 - `EvalState::require_float` and `EvalState::new_value_float`. They exist only for completeness; avoid Nix floats if possible.
 - `EvalState::require_system_path`, for path values relative to the file system root of the evaluating process, currently the only kind that Nix exposes.
 - `EvalState::new_value_list`, to construct a list value from an `ExactSizeIterator` of values.
+- `Store::get_version` returns the version of a store, or an empty string for a store without one, such as the dummy store. `nix_bindings_util::get_version` returns the version of the Nix library, and `nix_bindings_util::init` initializes libutil. ([#56] by [@RossComputerGuy])
 
 ### Changed
 
@@ -40,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ```
 - **Breaking**: `EvalState` no longer implements `Clone` and no longer exposes `weak_ref()` or an `EvalStateWeak` type — the previous primop dispatch relied on those; the new dispatch uses Nix's own `EvalState *` argument instead.
 - **Breaking**: `EvalState::store()` and the internal `store` field are removed. The C API has no `nix_state_get_store`, so a primop-callback `EvalState` wrapper has no store to expose either way; callers who need the `Store` keep their own handle (as nixops4 already does).
+- The flake no longer has a `nix` input, which was for development purposes. Dependents choose their Nix with the `perSystem.nix-bindings-rust.nixPackage` option, which defaults to `pkgs.nix` as before. This also removes an unused part of downstream lock files. ([#75] by [@roberth])
 
 ### Removed
 
@@ -49,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The `EvalState::require_*` methods giving a type error in place of the evaluation error, with Nix >= 2.34, when called on a thunk whose evaluation had already failed. `EvalState::value_type_unforced` mapped the C API value type of a failed thunk, `NIX_TYPE_FAILED`, to `Some(ValueType::Unknown)`, so `EvalState::value_type` returned `Ok(ValueType::Unknown)`. `value_type_unforced` now returns `None` for it, as for any thunk, so `value_type` and the `require_*` methods force it again.
+- Defend `EvalState::new_value_attrs`'s memory safety against buggy `ExactSizeIterator::len` implementations, which are possible without `unsafe`. ([#80] by [@roberth])
 
 ## [0.2.1] - 2026-05-16
 
@@ -151,9 +154,12 @@ Thanks to everyone who contributed to the initial development, some of whom may 
 [#47]: https://github.com/nixops4/nix-bindings-rust/pull/47
 [#51]: https://github.com/nixops4/nix-bindings-rust/pull/51
 [#52]: https://github.com/nixops4/nix-bindings-rust/pull/52
+[#56]: https://github.com/nixops4/nix-bindings-rust/pull/56
 [#63]: https://github.com/nixops4/nix-bindings-rust/pull/63
 [issue #64]: https://github.com/nixops4/nix-bindings-rust/issues/64
 [#69]: https://github.com/nixops4/nix-bindings-rust/pull/69
+[#75]: https://github.com/nixops4/nix-bindings-rust/pull/75
+[#80]: https://github.com/nixops4/nix-bindings-rust/pull/80
 [Unreleased]: https://github.com/nixops4/nix-bindings-rust/compare/0.2.1...HEAD
 [0.2.1]: https://github.com/nixops4/nix-bindings-rust/compare/0.2.0...0.2.1
 [0.2.0]: https://github.com/nixops4/nix-bindings-rust/compare/0.1.0...0.2.0
