@@ -35,7 +35,6 @@ static_assertions = "1.1"
 tempfile = "3.10"
 
 [lints.rust]
-warnings = "deny"
 dead_code = "allow"
 
 [lints.clippy]

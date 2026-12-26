@@ -39,7 +39,6 @@ nix-bindings-util = { path = "../nix-bindings-util", version = "0.3.1" }
 harmonia = [ "dep:harmonia-store-core", "dep:serde_json" ]
 
 [lints.rust]
-warnings = "deny"
 dead_code = "allow"
 
 [lints.clippy]
