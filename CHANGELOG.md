@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A segfault with Nix < 2.34.1 when a primop uses its `EvalState`, for example to create its return value. Introduced in 0.3.0.
 - The flake checks that `modules.flake.default` adds to a dependent no longer fail because of compiler warnings.
 - The build scripts now accept unreleased Nix, such as version `2.37pre20261124_e7386085` of `nixVersions.git`.
 

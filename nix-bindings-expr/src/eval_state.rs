@@ -199,6 +199,8 @@ impl EvalStateRef {
 impl Drop for EvalStateRef {
     fn drop(&mut self) {
         if self.owned {
+            #[cfg(not(nix_at_least = "2.34.1"))]
+            crate::primop::compat::callback_state::unregister(self.eval_state.as_ptr());
             unsafe {
                 raw::state_free(self.eval_state.as_ptr());
             }
@@ -357,7 +359,8 @@ impl EvalStateBuilder {
 
         let eval_state =
             unsafe { check_call!(raw::eval_state_build(&mut context, self.eval_state_builder)) }?;
-        Ok(EvalState {
+        #[cfg_attr(nix_at_least = "2.34.1", allow(unused_mut))]
+        let mut eval_state = EvalState {
             eval_state: EvalStateRef {
                 eval_state: NonNull::new(eval_state).unwrap_or_else(|| {
                     panic!("nix_state_create returned a null pointer without an error")
@@ -365,7 +368,10 @@ impl EvalStateBuilder {
                 owned: true,
             },
             context,
-        })
+        };
+        #[cfg(not(nix_at_least = "2.34.1"))]
+        crate::primop::compat::callback_state::register(&mut eval_state)?;
+        Ok(eval_state)
     }
     /// Returns a raw pointer to the underlying eval state builder.
     ///
@@ -3511,6 +3517,39 @@ mod tests {
             let a = es.new_value_int(2).unwrap();
             let v = es.call(f, a).unwrap();
             assert_eq!(es.require_int(&v).unwrap(), 3);
+        })
+        .unwrap();
+    }
+
+    /// Without `primop::compat::callback_state`, this test crashes with Nix < 2.34.1,
+    /// unless the fix is backported.
+    #[test]
+    fn primop_evaluates_in_the_evaluator_that_called_it() {
+        gc_registering_current_thread(|| {
+            let new_state = |path| EvalState::new(Store::open(None, []).unwrap(), [path]).unwrap();
+            // The lookup path shows which evaluator was used. There are two at the same time,
+            // so that a mix-up in `callback_state` makes the test fail.
+            let mut states = [
+                ("first", new_state("first=/x")),
+                ("second", new_state("second=/x")),
+            ];
+            for (name, es) in &mut states {
+                let primop = primop::PrimOp::new(
+                    primop::PrimOpMeta {
+                        name: cstr!("testFunction"),
+                        args: [cstr!("a")],
+                        doc: cstr!("test function"),
+                    },
+                    Box::new(|es, [_a]| {
+                        es.eval_from_string("(builtins.head builtins.nixPath).prefix", "<test>")
+                    }),
+                )
+                .unwrap();
+                let f = primop.to_value(es).unwrap();
+                let a = es.new_value_int(2).unwrap();
+                let v = es.call(f, a).unwrap();
+                assert_eq!(es.require_string(&v).unwrap(), *name);
+            }
         })
         .unwrap();
     }
