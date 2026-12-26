@@ -21,7 +21,6 @@ nix-bindings-util-sys = { path = "../nix-bindings-util-sys", version = "0.3.1" }
 nix-bindings-store-sys = { path = "../nix-bindings-store-sys", version = "0.3.1" }
 nix-bindings-expr-sys = { path = "../nix-bindings-expr-sys", version = "0.3.1" }
 nix-bindings-fetchers-sys = { path = "../nix-bindings-fetchers-sys", version = "0.3.1" }
-nix-bindings-bdwgc-sys = { path = "../nix-bindings-bdwgc-sys", version = "0.3.1" }
 
 [build-dependencies]
 bindgen = "0.69"

@@ -15,12 +15,12 @@ path = "src/lib.rs"
 anyhow = "1.0"
 nix-bindings-expr = { path = "../nix-bindings-expr", version = "0.3.1" }
 nix-bindings-fetchers = { path = "../nix-bindings-fetchers", version = "0.3.1" }
-nix-bindings-store = { path = "../nix-bindings-store", version = "0.3.1" }
 nix-bindings-util = { path = "../nix-bindings-util", version = "0.3.1" }
 nix-bindings-flake-sys = { path = "../nix-bindings-flake-sys", version = "0.3.1" }
-ctor = "0.2"
+
+[dev-dependencies]
+nix-bindings-store = { path = "../nix-bindings-store", version = "0.3.1" }
 tempfile = "3.10"
-cstr = "0.2"
 
 [lints.rust]
 warnings = "deny"

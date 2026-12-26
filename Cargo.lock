@@ -606,12 +606,8 @@ name = "nix-bindings-fetchers"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "cstr",
- "ctor",
  "nix-bindings-fetchers-sys",
- "nix-bindings-store",
  "nix-bindings-util",
- "tempfile",
 ]
 
 [[package]]
@@ -628,8 +624,6 @@ name = "nix-bindings-flake"
 version = "0.3.1"
 dependencies = [
  "anyhow",
- "cstr",
- "ctor",
  "nix-bindings-expr",
  "nix-bindings-fetchers",
  "nix-bindings-flake-sys",
@@ -643,7 +637,6 @@ name = "nix-bindings-flake-sys"
 version = "0.3.1"
 dependencies = [
  "bindgen",
- "nix-bindings-bdwgc-sys",
  "nix-bindings-expr-sys",
  "nix-bindings-fetchers-sys",
  "nix-bindings-store-sys",

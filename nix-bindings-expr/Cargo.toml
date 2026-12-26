@@ -23,8 +23,6 @@ nix-bindings-bdwgc-sys = { path = "../nix-bindings-bdwgc-sys", version = "0.3.1"
 nix-bindings-util-sys = { path = "../nix-bindings-util-sys", version = "0.3.1" }
 nix-bindings-store-sys = { path = "../nix-bindings-store-sys", version = "0.3.1" }
 nix-bindings-expr-sys = { path = "../nix-bindings-expr-sys", version = "0.3.1" }
-ctor = "0.2"
-tempfile = "3.10"
 cstr = "0.2"
 
 [build-dependencies]
@@ -32,7 +30,9 @@ system-deps = "10.0"
 nix-bindings-util = { path = "../nix-bindings-util", version = "0.3.1" }
 
 [dev-dependencies]
+ctor = "0.2"
 static_assertions = "1.1"
+tempfile = "3.10"
 
 [lints.rust]
 warnings = "deny"
