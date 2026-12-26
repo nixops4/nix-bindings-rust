@@ -184,8 +184,11 @@ cargo build --release
 nix build .#checks.x86_64-linux.nix-bindings-store-tests
 nix build .#checks.x86_64-linux.nix-bindings-expr-tests
 
-# Run all checks (tests + clippy + formatting)
+# Run the tests, clippy and formatting checks
 nix flake check
+
+# Run a check with an old version of Nix. CI runs these checks on x86_64-linux, but `nix flake check` does not.
+nix build .#compatChecks.x86_64-linux.nix_2_24-dependency-nix-bindings-expr-tests
 
 # Run tests with Cargo (in dev shell)
 cargo test

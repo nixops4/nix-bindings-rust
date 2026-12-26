@@ -8,6 +8,7 @@
     inputs.pre-commit-hooks-nix.flakeModule
     inputs.hercules-ci-effects.flakeModule
     inputs.treefmt-nix.flakeModule
+    ./compat-checks.nix
   ];
   perSystem =
     {

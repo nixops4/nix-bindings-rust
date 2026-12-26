@@ -200,6 +200,7 @@
 
         partitionedAttrs.devShells = "dev";
         partitionedAttrs.checks = "dev";
+        partitionedAttrs.compatChecks = "dev";
         partitionedAttrs.herculesCI = "dev";
         # Packages are basically just checks in this project; a library by
         # itself is not useful. That's just not how the Rust integration works.
