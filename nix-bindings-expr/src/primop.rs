@@ -195,7 +195,9 @@ unsafe extern "C" fn function_adapter(
     }
 }
 
-fn error_code(e: &anyhow::Error) -> raw_util::err {
+fn error_code(
+    #[cfg_attr(not(nix_at_least = "2.34.0pre"), allow(unused_variables))] e: &anyhow::Error,
+) -> raw_util::err {
     #[cfg(nix_at_least = "2.34.0pre")]
     if e.downcast_ref::<RecoverableError>().is_some() {
         return raw_util::err_NIX_ERR_RECOVERABLE;
