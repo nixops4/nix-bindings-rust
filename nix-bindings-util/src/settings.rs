@@ -75,14 +75,15 @@ mod tests {
 
     #[test]
     fn set_get() {
-        // Something that shouldn't matter if it's a different value temporarily
-        let key = "json-log-path";
+        // Something that shouldn't matter if it's a different value temporarily,
+        // and that libutil has in all supported Nix versions
+        let key = "show-trace";
 
         // Save the old value, in case it's important. Probably not.
         // If this doesn't work, pick a different setting to test with
         let old_value = get(key).unwrap();
 
-        let new_value = "/just/a/path/that/we/are/storing/into/some/option/for/testing/purposes";
+        let new_value = if old_value == "true" { "false" } else { "true" };
 
         let res_e = (|| {
             set(key, new_value)?;
