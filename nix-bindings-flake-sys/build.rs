@@ -14,17 +14,10 @@ fn main() {
     println!("cargo:rustc-link-lib=nixflakec");
 
     let mut args = Vec::new();
-    for path in pkg_config::probe_library("nix-flake-c")
+    for path in system_deps::Config::new()
+        .probe()
         .unwrap()
-        .include_paths
-        .iter()
-    {
-        args.push(format!("-I{}", path.to_str().unwrap()));
-    }
-    for path in pkg_config::probe_library("bdw-gc")
-        .unwrap()
-        .include_paths
-        .iter()
+        .all_include_paths()
     {
         args.push(format!("-I{}", path.to_str().unwrap()));
     }

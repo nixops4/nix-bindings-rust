@@ -10,12 +10,22 @@
 ///
 /// ```
 /// use nix_bindings_util::nix_version::emit_version_cfg;
-/// # // Stub pkg_config so that we can render a full usage example
-/// # mod pkg_config { pub fn probe_library(_: &str) -> Result<Library, ()> { Ok(Library { version: "2.33.0pre".into() }) }
-/// #   pub struct Library { pub version: String } }
+/// # // Stub system_deps so that we can render a full usage example
+/// # mod system_deps {
+/// #   pub struct Config;
+/// #   impl Config {
+/// #     pub fn new() -> Self { Config }
+/// #     pub fn probe(self) -> Result<Dependencies, ()> { Ok(Dependencies(Library { version: "2.33.0pre".into() })) }
+/// #   }
+/// #   pub struct Dependencies(Library);
+/// #   impl Dependencies { pub fn get_by_name(&self, _: &str) -> Option<&Library> { Some(&self.0) } }
+/// #   pub struct Library { pub version: String }
+/// # }
 ///
-/// let nix_version = pkg_config::probe_library("nix-store-c").unwrap().version;
-/// emit_version_cfg(&nix_version, &["2.26", "2.33.0pre", "2.33"]);
+/// // Cargo.toml declares the library in [package.metadata.system-deps], e.g. nix-store-c = "0"
+/// let libs = system_deps::Config::new().probe().unwrap();
+/// let nix_version = &libs.get_by_name("nix-store-c").unwrap().version;
+/// emit_version_cfg(nix_version, &["2.26", "2.33.0pre", "2.33"]);
 /// ```
 ///
 /// Emits `nix_at_least="2.26"` and `nix_at_least="2.33.0pre"` for version 2.33.0pre,
