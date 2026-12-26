@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The flake checks that `modules.flake.default` adds to a dependent no longer fail because of compiler warnings.
+- The build scripts now accept unreleased Nix, such as version `2.37pre20261124_e7386085` of `nixVersions.git`.
 
 ## [0.3.0] - 2026-12-01
 
