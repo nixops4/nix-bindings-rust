@@ -213,6 +213,9 @@ impl Store {
         r
     }
 
+    /// Returns the store directory, usually `/nix/store`.
+    ///
+    /// **Requires Nix 2.26 or later.**
     #[cfg(nix_at_least = "2.26")]
     #[doc(alias = "nix_store_get_storedir")]
     pub fn get_storedir(&mut self) -> Result<String> {
@@ -257,7 +260,12 @@ impl Store {
         }
     }
 
+    /// Returns the location of a store path in the file system, which differs
+    /// from the store path itself in a relocated store.
+    ///
+    /// **Requires Nix 2.26 or later.**
     #[doc(alias = "nix_store_real_path")]
+    #[cfg(nix_at_least = "2.26")]
     pub fn real_path(&mut self, path: &StorePath) -> Result<String> {
         let mut r = result_string_init!();
         unsafe {

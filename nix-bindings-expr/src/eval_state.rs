@@ -16,7 +16,8 @@
 //!
 //! Create an [`EvalState`] using [`EvalState::new`] or [`EvalStateBuilder`] for advanced configuration:
 //!
-//! ```rust
+#![cfg_attr(nix_at_least = "2.26", doc = "```rust")]
+#![cfg_attr(not(nix_at_least = "2.26"), doc = "```rust,ignore")]
 //! # use nix_bindings_expr::eval_state::{EvalState, EvalStateBuilder, test_init, gc_register_my_thread};
 //! # use nix_bindings_store::store::Store;
 //! # use std::collections::HashMap;
@@ -382,11 +383,35 @@ pub struct EvalState {
 impl EvalState {
     /// Creates a new EvalState with basic configuration.
     ///
-    /// For more options, use [EvalStateBuilder].
+    /// For more options, use [EvalStateBuilder] (Nix >= 2.26).
+    ///
+    /// > **Note for Nix < 2.26:** evaluator settings from `nix.conf` and `NIX_CONFIG` are
+    /// > applied after the evaluator is created. `restrict-eval` and `pure-eval` then do not
+    /// > restrict access to files, `nix-path` has no effect, and fetcher settings are not loaded.
     pub fn new<'a>(store: Store, lookup_path: impl IntoIterator<Item = &'a str>) -> Result<Self> {
-        EvalStateBuilder::new(store)?
-            .lookup_path(lookup_path)?
-            .build()
+        #[cfg(nix_at_least = "2.26")]
+        {
+            EvalStateBuilder::new(store)?
+                .lookup_path(lookup_path)?
+                .build()
+        }
+        #[cfg(not(nix_at_least = "2.26"))]
+        {
+            init()?;
+
+            let lookup_path = lookup_path_to_c(lookup_path)?;
+            let mut lookup_path_ptrs = null_terminated(&lookup_path);
+
+            let mut context = Context::new();
+            let eval_state = unsafe {
+                check_call!(raw::state_create(
+                    &mut context,
+                    lookup_path_ptrs.as_mut_ptr(),
+                    store.raw_ptr()
+                ))
+            }?;
+            unsafe { EvalState::from_raw_owned(eval_state, context) }
+        }
     }
 
     /// Takes ownership of a newly created raw `EvalState *`.

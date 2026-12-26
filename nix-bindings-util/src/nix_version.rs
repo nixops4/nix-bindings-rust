@@ -22,7 +22,7 @@
 /// #   pub struct Library { pub version: String }
 /// # }
 ///
-/// // Cargo.toml declares the library in [package.metadata.system-deps], e.g. nix-store-c = "0"
+/// // Cargo.toml declares the library in [package.metadata.system-deps], e.g. nix-store-c = "2.24"
 /// let libs = system_deps::Config::new().probe().unwrap();
 /// let nix_version = &libs.get_by_name("nix-store-c").unwrap().version;
 /// emit_version_cfg(nix_version, &["2.26", "2.33.0pre", "2.33"]);

@@ -10,7 +10,8 @@ documentation = "https://nixops4.github.io/nix-bindings-rust/development/nix_bin
 readme = "README.md"
 
 [package.metadata.system-deps]
-nix-flake-c = "0"
+# nix-flake-c exists since 2.26, but nix-bindings-fetchers-sys needs 2.29
+nix-flake-c = "2.29"
 bdw-gc = "0"
 
 [lib]

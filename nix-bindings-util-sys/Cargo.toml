@@ -9,8 +9,11 @@ repository = "https://github.com/nixops4/nix-bindings-rust"
 documentation = "https://nixops4.github.io/nix-bindings-rust/development/nix_bindings_util_sys/"
 readme = "README.md"
 
-[package.metadata.system-deps]
-nix-util-c = "0"
+[package.metadata.system-deps.nix-util-c]
+version = "2.24"
+# The make build of Nix before 2.26 installs no nix-util-c.pc, but its nix-store-c.pc
+# also covers libutil.
+fallback-names = ["nix-store-c"]
 
 [lib]
 path = "src/lib.rs"
