@@ -272,9 +272,8 @@ impl EvalStateBuilder {
         let lookup_path: Vec<CString> = path
             .into_iter()
             .map(|path| {
-                CString::new(path).with_context(|| {
-                    format!("EvalStateBuilder::lookup_path: path `{path}` contains null byte")
-                })
+                CString::new(path)
+                    .with_context(|| format!("lookup path {path:?} contains null byte"))
             })
             .collect::<Result<_>>()?;
         self.lookup_path = lookup_path;
@@ -302,10 +301,10 @@ impl EvalStateBuilder {
     #[cfg(nix_at_least = "2.36.0pre")]
     pub fn set_setting(mut self, key: &str, value: &str) -> Result<Self> {
         let key_c = CString::new(key).with_context(|| {
-            format!("EvalStateBuilder::set_setting: key `{key}` contains null byte")
+            format!("EvalStateBuilder::set_setting: key {key:?} contains null byte")
         })?;
         let value_c = CString::new(value).with_context(|| {
-            format!("EvalStateBuilder::set_setting: value `{value}` contains null byte")
+            format!("EvalStateBuilder::set_setting: value {value:?} contains null byte")
         })?;
         self.settings.push((key_c, value_c));
         Ok(self)
@@ -1765,6 +1764,19 @@ mod tests {
     static_assertions::assert_not_impl_any!(EvalState: Send, Sync);
 
     #[test]
+    fn eval_state_lookup_path_null_byte() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, []).unwrap();
+            let error = EvalState::new(store, ["a\0b=/x"]).err().unwrap();
+            assert_eq!(
+                format!("{error:#}"),
+                r#"lookup path "a\0b=/x" contains null byte: nul byte found in provided data at position: 1"#
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn eval_state_lookup_path() {
         let import_expression = "import <test_file0> + import <test_file1>";
         let integer0 = 83;
@@ -1827,6 +1839,26 @@ mod tests {
             es.require_bool(&v).unwrap();
             let b = es.require_bool(&v).unwrap();
             assert!(!b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.36.0pre")]
+    fn eval_state_builder_set_setting_null_byte() {
+        gc_registering_current_thread(|| {
+            let error = |key, value| {
+                let builder = EvalStateBuilder::new(Store::open(None, []).unwrap()).unwrap();
+                format!("{:#}", builder.set_setting(key, value).err().unwrap())
+            };
+            assert_eq!(
+                error("a\0b", "c"),
+                r#"EvalStateBuilder::set_setting: key "a\0b" contains null byte: nul byte found in provided data at position: 1"#
+            );
+            assert_eq!(
+                error("a", "b\0c"),
+                r#"EvalStateBuilder::set_setting: value "b\0c" contains null byte: nul byte found in provided data at position: 1"#
+            );
         })
         .unwrap();
     }
