@@ -170,6 +170,23 @@ pub fn init() -> Result<()> {
     }
 }
 
+fn lookup_path_to_c<'a>(path: impl IntoIterator<Item = &'a str>) -> Result<Vec<CString>> {
+    path.into_iter()
+        .map(|entry| {
+            CString::new(entry).with_context(|| format!("lookup path {entry:?} contains null byte"))
+        })
+        .collect()
+}
+
+/// Returns a null-terminated array of pointers, which borrow from `strings`.
+fn null_terminated(strings: &[CString]) -> Vec<*const c_char> {
+    strings
+        .iter()
+        .map(|s| s.as_ptr())
+        .chain(std::iter::once(null()))
+        .collect()
+}
+
 /// A string value with its associated [store paths](https://nix.dev/manual/nix/stable/store/store-path.html).
 ///
 /// Represents a Nix string with references to store paths.
@@ -269,14 +286,7 @@ impl EvalStateBuilder {
     }
     /// Sets the [lookup path](https://nix.dev/manual/nix/latest/language/constructs/lookup-path.html) for Nix expression evaluation.
     pub fn lookup_path<'a>(mut self, path: impl IntoIterator<Item = &'a str>) -> Result<Self> {
-        let lookup_path: Vec<CString> = path
-            .into_iter()
-            .map(|path| {
-                CString::new(path)
-                    .with_context(|| format!("lookup path {path:?} contains null byte"))
-            })
-            .collect::<Result<_>>()?;
-        self.lookup_path = lookup_path;
+        self.lookup_path = lookup_path_to_c(path)?;
         Ok(self)
     }
     /// Sets whether to load settings from the ambient environment.
@@ -340,13 +350,7 @@ impl EvalStateBuilder {
             }
         }
 
-        // Note: these raw C string pointers borrow from self.lookup_path
-        let mut lookup_path: Vec<*const c_char> = self
-            .lookup_path
-            .iter()
-            .map(|s| s.as_ptr())
-            .chain(std::iter::once(null())) // signal the end of the array
-            .collect();
+        let mut lookup_path = null_terminated(&self.lookup_path);
 
         unsafe {
             check_call!(raw::eval_state_builder_set_lookup_path(
@@ -358,19 +362,7 @@ impl EvalStateBuilder {
 
         let eval_state =
             unsafe { check_call!(raw::eval_state_build(&mut context, self.eval_state_builder)) }?;
-        #[cfg_attr(nix_at_least = "2.34.1", allow(unused_mut))]
-        let mut eval_state = EvalState {
-            eval_state: EvalStateRef {
-                eval_state: NonNull::new(eval_state).unwrap_or_else(|| {
-                    panic!("nix_state_create returned a null pointer without an error")
-                }),
-                owned: true,
-            },
-            context,
-        };
-        #[cfg(not(nix_at_least = "2.34.1"))]
-        crate::primop::compat::callback_state::register(&mut eval_state)?;
-        Ok(eval_state)
+        unsafe { EvalState::from_raw_owned(eval_state, context) }
     }
     /// Returns a raw pointer to the underlying eval state builder.
     ///
@@ -395,6 +387,26 @@ impl EvalState {
         EvalStateBuilder::new(store)?
             .lookup_path(lookup_path)?
             .build()
+    }
+
+    /// Takes ownership of a newly created raw `EvalState *`.
+    ///
+    /// # Safety
+    ///
+    /// `eval_state` must be a valid pointer, and the caller must not free it.
+    unsafe fn from_raw_owned(eval_state: *mut raw::EvalState, context: Context) -> Result<Self> {
+        #[cfg_attr(nix_at_least = "2.34.1", allow(unused_mut))]
+        let mut eval_state = EvalState {
+            eval_state: EvalStateRef {
+                eval_state: NonNull::new(eval_state)
+                    .unwrap_or_else(|| panic!("Nix returned a null EvalState without an error")),
+                owned: true,
+            },
+            context,
+        };
+        #[cfg(not(nix_at_least = "2.34.1"))]
+        crate::primop::compat::callback_state::register(&mut eval_state)?;
+        Ok(eval_state)
     }
 
     /// Returns a raw pointer to the raw Nix C API EvalState.
