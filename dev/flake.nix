@@ -6,6 +6,9 @@
     hercules-ci-effects.url = "github:hercules-ci/hercules-ci-effects";
     treefmt-nix.url = "github:numtide/treefmt-nix";
     treefmt-nix.inputs.nixpkgs.follows = "";
+    # For testing with old versions of Nix
+    nixos-24_11.url = "github:NixOS/nixpkgs/nixos-24.11";
+    nixos-25_11.url = "github:NixOS/nixpkgs/nixos-25.11";
   };
   outputs = { ... }: { };
 }

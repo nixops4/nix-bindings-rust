@@ -8,6 +8,7 @@
     inputs.pre-commit-hooks-nix.flakeModule
     inputs.hercules-ci-effects.flakeModule
     inputs.treefmt-nix.flakeModule
+    ./compat-checks.nix
   ];
   perSystem =
     {
@@ -31,6 +32,12 @@
         programs.deadnix.enable = true;
         #programs.clang-format.enable = true;
       };
+
+      # Fail our own checks on lint warnings from the compiler and Cargo, also for build scripts.
+      # This is here and not in Cargo.toml or nci.nix, because those also apply
+      # to the checks that `modules.flake.default` adds to a project's flake, with
+      # the project's version of Nix.
+      nci.projects.nix-bindings.drvConfig.env.CARGO_BUILD_WARNINGS = "deny";
 
       pre-commit.settings.hooks.treefmt.enable = true;
       # Temporarily disable rustfmt due to configuration issues

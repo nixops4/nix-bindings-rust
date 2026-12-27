@@ -9,7 +9,7 @@ This workspace provides multiple crates that wrap different layers of the Nix C 
 - **`nix-bindings-util`** - Utility types and helpers (settings, context, version detection, string handling)
 - **`nix-bindings-store`** - Store operations (paths, derivations, store management)
 - **`nix-bindings-expr`** - Expression evaluation and type extraction
-- **`nix-bindings-flake`** - Flake operations
+- **`nix-bindings-flake`** - Flake operations (requires Nix ≥ 2.29)
 - **`nix-bindings-fetchers`** - Fetcher functionality (requires Nix ≥ 2.29)
 
 The `*-sys` crates contain generated FFI bindings and are not intended for direct use.
@@ -117,10 +117,7 @@ For more examples, see the documentation in each crate's source code.
 
 ## Nix Version Compatibility
 
-The crates use conditional compilation to support multiple Nix versions:
-
-- **`nix-bindings-fetchers`** requires Nix ≥ 2.29
-- Some features in other crates require specific Nix versions
+The crates use conditional compilation to support multiple Nix versions.
 
 The build system automatically detects the Nix version and enables appropriate features.
 
@@ -187,8 +184,11 @@ cargo build --release
 nix build .#checks.x86_64-linux.nix-bindings-store-tests
 nix build .#checks.x86_64-linux.nix-bindings-expr-tests
 
-# Run all checks (tests + clippy + formatting)
+# Run the tests, clippy and formatting checks
 nix flake check
+
+# Run a check with an old version of Nix. CI runs these checks on x86_64-linux, but `nix flake check` does not.
+nix build .#compatChecks.x86_64-linux.nix_2_24-dependency-nix-bindings-expr-tests
 
 # Run tests with Cargo (in dev shell)
 cargo test

@@ -5,10 +5,10 @@ fn main() {
     println!("cargo:rerun-if-changed=include/bdwgc.h");
 
     let mut args = Vec::new();
-    for path in pkg_config::probe_library("bdw-gc")
+    for path in system_deps::Config::new()
+        .probe()
         .unwrap()
-        .include_paths
-        .iter()
+        .all_include_paths()
     {
         args.push(format!("-I{}", path.to_str().unwrap()));
     }

@@ -13,12 +13,3 @@ members = [
     "nix-bindings-util",
 ]
 resolver = "2"
-
-[workspace.lints.rust]
-warnings = "deny"
-dead_code = "allow"
-
-[workspace.lints.clippy]
-type_complexity = "allow"
-# We're still trying to make Nix more thread-safe, want forward-compat
-arc_with_non_send_sync = "allow"

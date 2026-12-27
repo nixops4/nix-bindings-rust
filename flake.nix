@@ -110,7 +110,7 @@
           (extra, not required for normal CI).
 
           Adds flake checks that test the nix-bindings crates with the
-          dependent's nix package.
+          dependent's nix package, except any crates that need a newer Nix.
 
           See https://github.com/nixops4/nix-bindings-rust?tab=readme-ov-file#integration-with-nix-projects
         */
@@ -155,9 +155,17 @@
                 # don't need to run clippy on nix-bindings-rust.
                 config.checks = lib.concatMapAttrs (
                   k: v:
-                  lib.optionalAttrs (lib.strings.hasPrefix "nix-bindings-" k && !lib.strings.hasSuffix "-clippy" k) {
-                    "dependency-${k}" = v;
-                  }
+                  let
+                    # Same as the minimum versions in the Cargo.toml files
+                    needsNix_2_29 =
+                      lib.strings.hasPrefix "nix-bindings-fetchers" k || lib.strings.hasPrefix "nix-bindings-flake" k;
+                    supported = needsNix_2_29 -> lib.versionAtLeast config.nix-bindings-rust.nixPackage.version "2.29";
+                  in
+                  lib.optionalAttrs
+                    (lib.strings.hasPrefix "nix-bindings-" k && !lib.strings.hasSuffix "-clippy" k && supported)
+                    {
+                      "dependency-${k}" = v;
+                    }
                 ) nix-bindings-rust-perSystemConfig.config.checks;
               };
           };
@@ -192,6 +200,7 @@
 
         partitionedAttrs.devShells = "dev";
         partitionedAttrs.checks = "dev";
+        partitionedAttrs.compatChecks = "dev";
         partitionedAttrs.herculesCI = "dev";
         # Packages are basically just checks in this project; a library by
         # itself is not useful. That's just not how the Rust integration works.

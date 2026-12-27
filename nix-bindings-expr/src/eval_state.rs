@@ -16,7 +16,8 @@
 //!
 //! Create an [`EvalState`] using [`EvalState::new`] or [`EvalStateBuilder`] for advanced configuration:
 //!
-//! ```rust
+#![cfg_attr(nix_at_least = "2.26", doc = "```rust")]
+#![cfg_attr(not(nix_at_least = "2.26"), doc = "```rust,ignore")]
 //! # use nix_bindings_expr::eval_state::{EvalState, EvalStateBuilder, test_init, gc_register_my_thread};
 //! # use nix_bindings_store::store::Store;
 //! # use std::collections::HashMap;
@@ -170,6 +171,23 @@ pub fn init() -> Result<()> {
     }
 }
 
+fn lookup_path_to_c<'a>(path: impl IntoIterator<Item = &'a str>) -> Result<Vec<CString>> {
+    path.into_iter()
+        .map(|entry| {
+            CString::new(entry).with_context(|| format!("lookup path {entry:?} contains null byte"))
+        })
+        .collect()
+}
+
+/// Returns a null-terminated array of pointers, which borrow from `strings`.
+fn null_terminated(strings: &[CString]) -> Vec<*const c_char> {
+    strings
+        .iter()
+        .map(|s| s.as_ptr())
+        .chain(std::iter::once(null()))
+        .collect()
+}
+
 /// A string value with its associated [store paths](https://nix.dev/manual/nix/stable/store/store-path.html).
 ///
 /// Represents a Nix string with references to store paths.
@@ -199,6 +217,8 @@ impl EvalStateRef {
 impl Drop for EvalStateRef {
     fn drop(&mut self) {
         if self.owned {
+            #[cfg(not(nix_at_least = "2.34.1"))]
+            crate::primop::compat::callback_state::unregister(self.eval_state.as_ptr());
             unsafe {
                 raw::state_free(self.eval_state.as_ptr());
             }
@@ -267,15 +287,7 @@ impl EvalStateBuilder {
     }
     /// Sets the [lookup path](https://nix.dev/manual/nix/latest/language/constructs/lookup-path.html) for Nix expression evaluation.
     pub fn lookup_path<'a>(mut self, path: impl IntoIterator<Item = &'a str>) -> Result<Self> {
-        let lookup_path: Vec<CString> = path
-            .into_iter()
-            .map(|path| {
-                CString::new(path).with_context(|| {
-                    format!("EvalStateBuilder::lookup_path: path `{path}` contains null byte")
-                })
-            })
-            .collect::<Result<_>>()?;
-        self.lookup_path = lookup_path;
+        self.lookup_path = lookup_path_to_c(path)?;
         Ok(self)
     }
     /// Sets whether to load settings from the ambient environment.
@@ -300,10 +312,10 @@ impl EvalStateBuilder {
     #[cfg(nix_at_least = "2.36.0pre")]
     pub fn set_setting(mut self, key: &str, value: &str) -> Result<Self> {
         let key_c = CString::new(key).with_context(|| {
-            format!("EvalStateBuilder::set_setting: key `{key}` contains null byte")
+            format!("EvalStateBuilder::set_setting: key {key:?} contains null byte")
         })?;
         let value_c = CString::new(value).with_context(|| {
-            format!("EvalStateBuilder::set_setting: value `{value}` contains null byte")
+            format!("EvalStateBuilder::set_setting: value {value:?} contains null byte")
         })?;
         self.settings.push((key_c, value_c));
         Ok(self)
@@ -339,13 +351,7 @@ impl EvalStateBuilder {
             }
         }
 
-        // Note: these raw C string pointers borrow from self.lookup_path
-        let mut lookup_path: Vec<*const c_char> = self
-            .lookup_path
-            .iter()
-            .map(|s| s.as_ptr())
-            .chain(std::iter::once(null())) // signal the end of the array
-            .collect();
+        let mut lookup_path = null_terminated(&self.lookup_path);
 
         unsafe {
             check_call!(raw::eval_state_builder_set_lookup_path(
@@ -357,15 +363,7 @@ impl EvalStateBuilder {
 
         let eval_state =
             unsafe { check_call!(raw::eval_state_build(&mut context, self.eval_state_builder)) }?;
-        Ok(EvalState {
-            eval_state: EvalStateRef {
-                eval_state: NonNull::new(eval_state).unwrap_or_else(|| {
-                    panic!("nix_state_create returned a null pointer without an error")
-                }),
-                owned: true,
-            },
-            context,
-        })
+        unsafe { EvalState::from_raw_owned(eval_state, context) }
     }
     /// Returns a raw pointer to the underlying eval state builder.
     ///
@@ -385,11 +383,55 @@ pub struct EvalState {
 impl EvalState {
     /// Creates a new EvalState with basic configuration.
     ///
-    /// For more options, use [EvalStateBuilder].
+    /// For more options, use [EvalStateBuilder] (Nix >= 2.26).
+    ///
+    /// > **Note for Nix < 2.26:** evaluator settings from `nix.conf` and `NIX_CONFIG` are
+    /// > applied after the evaluator is created. `restrict-eval` and `pure-eval` then do not
+    /// > restrict access to files, `nix-path` has no effect, and fetcher settings are not loaded.
     pub fn new<'a>(store: Store, lookup_path: impl IntoIterator<Item = &'a str>) -> Result<Self> {
-        EvalStateBuilder::new(store)?
-            .lookup_path(lookup_path)?
-            .build()
+        #[cfg(nix_at_least = "2.26")]
+        {
+            EvalStateBuilder::new(store)?
+                .lookup_path(lookup_path)?
+                .build()
+        }
+        #[cfg(not(nix_at_least = "2.26"))]
+        {
+            init()?;
+
+            let lookup_path = lookup_path_to_c(lookup_path)?;
+            let mut lookup_path_ptrs = null_terminated(&lookup_path);
+
+            let mut context = Context::new();
+            let eval_state = unsafe {
+                check_call!(raw::state_create(
+                    &mut context,
+                    lookup_path_ptrs.as_mut_ptr(),
+                    store.raw_ptr()
+                ))
+            }?;
+            unsafe { EvalState::from_raw_owned(eval_state, context) }
+        }
+    }
+
+    /// Takes ownership of a newly created raw `EvalState *`.
+    ///
+    /// # Safety
+    ///
+    /// `eval_state` must be a valid pointer, and the caller must not free it.
+    unsafe fn from_raw_owned(eval_state: *mut raw::EvalState, context: Context) -> Result<Self> {
+        #[cfg_attr(nix_at_least = "2.34.1", allow(unused_mut))]
+        let mut eval_state = EvalState {
+            eval_state: EvalStateRef {
+                eval_state: NonNull::new(eval_state)
+                    .unwrap_or_else(|| panic!("Nix returned a null EvalState without an error")),
+                owned: true,
+            },
+            context,
+        };
+        #[cfg(not(nix_at_least = "2.34.1"))]
+        crate::primop::compat::callback_state::register(&mut eval_state)?;
+        Ok(eval_state)
     }
 
     /// Returns a raw pointer to the raw Nix C API EvalState.
@@ -1759,6 +1801,19 @@ mod tests {
     static_assertions::assert_not_impl_any!(EvalState: Send, Sync);
 
     #[test]
+    fn eval_state_lookup_path_null_byte() {
+        gc_registering_current_thread(|| {
+            let store = Store::open(None, []).unwrap();
+            let error = EvalState::new(store, ["a\0b=/x"]).err().unwrap();
+            assert_eq!(
+                format!("{error:#}"),
+                r#"lookup path "a\0b=/x" contains null byte: nul byte found in provided data at position: 1"#
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
     fn eval_state_lookup_path() {
         let import_expression = "import <test_file0> + import <test_file1>";
         let integer0 = 83;
@@ -1821,6 +1876,26 @@ mod tests {
             es.require_bool(&v).unwrap();
             let b = es.require_bool(&v).unwrap();
             assert!(!b);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    #[cfg(nix_at_least = "2.36.0pre")]
+    fn eval_state_builder_set_setting_null_byte() {
+        gc_registering_current_thread(|| {
+            let error = |key, value| {
+                let builder = EvalStateBuilder::new(Store::open(None, []).unwrap()).unwrap();
+                format!("{:#}", builder.set_setting(key, value).err().unwrap())
+            };
+            assert_eq!(
+                error("a\0b", "c"),
+                r#"EvalStateBuilder::set_setting: key "a\0b" contains null byte: nul byte found in provided data at position: 1"#
+            );
+            assert_eq!(
+                error("a", "b\0c"),
+                r#"EvalStateBuilder::set_setting: value "b\0c" contains null byte: nul byte found in provided data at position: 1"#
+            );
         })
         .unwrap();
     }
@@ -3511,6 +3586,39 @@ mod tests {
             let a = es.new_value_int(2).unwrap();
             let v = es.call(f, a).unwrap();
             assert_eq!(es.require_int(&v).unwrap(), 3);
+        })
+        .unwrap();
+    }
+
+    /// Without `primop::compat::callback_state`, this test crashes with Nix < 2.34.1,
+    /// unless the fix is backported.
+    #[test]
+    fn primop_evaluates_in_the_evaluator_that_called_it() {
+        gc_registering_current_thread(|| {
+            let new_state = |path| EvalState::new(Store::open(None, []).unwrap(), [path]).unwrap();
+            // The lookup path shows which evaluator was used. There are two at the same time,
+            // so that a mix-up in `callback_state` makes the test fail.
+            let mut states = [
+                ("first", new_state("first=/x")),
+                ("second", new_state("second=/x")),
+            ];
+            for (name, es) in &mut states {
+                let primop = primop::PrimOp::new(
+                    primop::PrimOpMeta {
+                        name: cstr!("testFunction"),
+                        args: [cstr!("a")],
+                        doc: cstr!("test function"),
+                    },
+                    Box::new(|es, [_a]| {
+                        es.eval_from_string("(builtins.head builtins.nixPath).prefix", "<test>")
+                    }),
+                )
+                .unwrap();
+                let f = primop.to_value(es).unwrap();
+                let a = es.new_value_int(2).unwrap();
+                let v = es.call(f, a).unwrap();
+                assert_eq!(es.require_string(&v).unwrap(), *name);
+            }
         })
         .unwrap();
     }

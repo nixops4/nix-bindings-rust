@@ -38,10 +38,10 @@ fn main() {
 fn c_headers() -> Vec<String> {
     let mut args = Vec::new();
     // args.push("-isystem".to_string());
-    for path in pkg_config::probe_library("nix-util-c")
+    for path in system_deps::Config::new()
+        .probe()
         .unwrap()
-        .include_paths
-        .iter()
+        .all_include_paths()
     {
         args.push(format!("-I{}", path.to_str().unwrap()));
     }

@@ -9,6 +9,9 @@ repository = "https://github.com/nixops4/nix-bindings-rust"
 documentation = "https://nixops4.github.io/nix-bindings-rust/development/nix_bindings_store/"
 readme = "README.md"
 
+[package.metadata.system-deps]
+nix-store-c = "2.24"
+
 [lib]
 path = "src/lib.rs"
 
@@ -28,7 +31,7 @@ tempfile = "3.10"
 serde_json = "1.0"
 
 [build-dependencies]
-pkg-config = "0.3"
+system-deps = "10.0"
 # Needed for version parsing in build.rs
 nix-bindings-util = { path = "../nix-bindings-util", version = "0.3.1" }
 
@@ -36,7 +39,6 @@ nix-bindings-util = { path = "../nix-bindings-util", version = "0.3.1" }
 harmonia = [ "dep:harmonia-store-core", "dep:serde_json" ]
 
 [lints.rust]
-warnings = "deny"
 dead_code = "allow"
 
 [lints.clippy]

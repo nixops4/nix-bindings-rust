@@ -9,6 +9,8 @@ use std::ffi::{c_int, c_void, CStr, CString};
 use std::mem::ManuallyDrop;
 use std::ptr::{null, null_mut, NonNull};
 
+pub(crate) mod compat;
+
 /// A primop error that is not memoized in the thunk that triggered it,
 /// allowing the thunk to be forced again.
 ///
@@ -164,6 +166,12 @@ unsafe extern "C" fn function_adapter(
     ret: *mut raw::Value,
 ) {
     let primop_info = (user_data as *const PrimOpContext).as_ref().unwrap();
+    #[cfg(not(nix_at_least = "2.34.1"))]
+    let Some(state) = compat::callback_state::correct_pointer(state) else {
+        let msg = c"nix-bindings-expr: with Nix < 2.34.1, primops only work in an EvalState created by nix-bindings-expr";
+        raw_util::set_err_msg(context_out, raw_util::err_NIX_ERR_UNKNOWN, msg.as_ptr());
+        return;
+    };
     let mut eval_state = EvalState::from_raw_borrowed(
         NonNull::new(state).expect("Nix primop callback given null EvalState pointer"),
     );
@@ -195,7 +203,9 @@ unsafe extern "C" fn function_adapter(
     }
 }
 
-fn error_code(e: &anyhow::Error) -> raw_util::err {
+fn error_code(
+    #[cfg_attr(not(nix_at_least = "2.34.0pre"), allow(unused_variables))] e: &anyhow::Error,
+) -> raw_util::err {
     #[cfg(nix_at_least = "2.34.0pre")]
     if e.downcast_ref::<RecoverableError>().is_some() {
         return raw_util::err_NIX_ERR_RECOVERABLE;
